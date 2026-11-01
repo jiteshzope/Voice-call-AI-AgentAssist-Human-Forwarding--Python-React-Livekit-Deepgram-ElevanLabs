@@ -83,3 +83,20 @@ async def test_handoff_request_passes_the_callers_language(session_and_tools, ut
 def test_language_detection_heuristic() -> None:
     assert detect_language("मुझे मदद चाहिए") == "hi"
     assert detect_language("hello there") == "en"
+
+
+async def test_scripted_llm_saves_name_then_hands_off_in_one_turn(session_and_tools) -> None:
+    session, tools = session_and_tools
+    saved = []
+
+    async def save(name=None, email=None, phone=None, preferred_language=None, concern=None):
+        saved.append(name)
+        return "Saved: name."
+
+    tools.save_customer_details = save
+    result = await session.run(user_input="Hi, my name is John Smith. Can I please talk to a human receptionist?")
+    result.expect.next_event().is_function_call(name="save_customer_details")
+    result.expect.skip_next()  # its output
+    result.expect.next_event().is_function_call(name="request_human_handoff")
+    assert saved == ["John Smith"]
+    assert tools.calls == [("request_human_handoff", {"preferred_language": "en"})]

@@ -6,6 +6,9 @@ import { Layout } from "./components/Layout";
 import { RoleShell } from "./components/RoleShell";
 import { ConnectionIndicator } from "./realtime/RealtimeProvider";
 import { useRealtimeStatus } from "./realtime/useRealtimeEvent";
+import { IncomingCallOverlay } from "./receptionist/IncomingCallOverlay";
+import { LiveCallPanel } from "./receptionist/LiveCallPanel";
+import { ReceptionistCallProvider, useReceptionistCall } from "./receptionist/ReceptionistCallContext";
 import { AdminDashboard } from "./pages/admin/AdminDashboard";
 import { AppointmentsPage } from "./pages/business/AppointmentsPage";
 import { DocumentsPage } from "./pages/business/DocumentsPage";
@@ -41,7 +44,9 @@ function BusinessArea() {
 function ReceptionistArea() {
   return (
     <RequireRole role="receptionist">
-      <RoleShell
+      <ReceptionistCallProvider>
+        <IncomingCallOverlay />
+        <RoleShell
         status={<LiveIndicator />}
         links={[
           { to: "/receptionist", label: "Dashboard", end: true },
@@ -49,14 +54,30 @@ function ReceptionistArea() {
         ]}
       >
         <Outlet />
-      </RoleShell>
+        </RoleShell>
+      </ReceptionistCallProvider>
     </RequireRole>
   );
 }
 
 function WorkspaceWithSearch() {
   const { businessId } = useParams<{ businessId: string }>();
-  return <BusinessWorkspace>{businessId && <KnowledgeSearch businessId={businessId} />}</BusinessWorkspace>;
+  const { active } = useReceptionistCall();
+  const call = active && active.businessId === businessId ? active : null;
+  const defaults = call
+    ? {
+        customer_name: call.context.customer_name ?? "",
+        customer_email: call.context.customer_email ?? "",
+        customer_phone: call.context.customer_phone ?? call.context.customer_phone_number,
+        preferred_language: call.context.preferred_language,
+      }
+    : undefined;
+  return (
+    <BusinessWorkspace bookingDefaults={defaults} callId={call?.callId ?? null}>
+      {call && <LiveCallPanel />}
+      {businessId && <KnowledgeSearch businessId={businessId} />}
+    </BusinessWorkspace>
+  );
 }
 
 export function AppRoutes() {

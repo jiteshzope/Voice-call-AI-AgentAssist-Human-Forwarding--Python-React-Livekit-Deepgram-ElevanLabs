@@ -52,30 +52,56 @@ def _text(item: Any) -> str:
     return getattr(item, "text_content", None) or ""
 
 
+NAME_PATTERN = re.compile(
+    r"(?:my name is|this is|ich hei(?:ß|ss)e|mein name ist|me llamo|mi nombre es|mera naam)\s+"
+    r"([A-ZÄÖÜ][\w'-]+(?:\s+[A-ZÄÖÜ][\w'-]+)?)",
+    re.IGNORECASE,
+)
+
+
+def extract_name(text: str) -> str | None:
+    match = NAME_PATTERN.search(text)
+    return match.group(1).strip() if match else None
+
+
 def decide(chat_ctx: llm.ChatContext) -> tuple[str | None, tuple[str, dict] | None]:
-    """Return (reply_text, None) or (None, (tool_name, arguments))."""
+    """Return (reply_text, None) or (None, (tool_name, arguments)).
+
+    Within one caller turn it may chain tools (e.g. save the caller's name, then hand off), never repeating one.
+    """
     items = list(chat_ctx.items)
-    last = items[-1] if items else None
-    user_messages = [i for i in items if _item_type(i) == "message" and getattr(i, "role", "") == "user"]
-    language = detect_language(" ".join(_text(m) for m in user_messages[-3:])) if user_messages else "en"
+    user_indices = [i for i, x in enumerate(items) if _item_type(x) == "message" and getattr(x, "role", "") == "user"]
+    if not user_indices:
+        return REPLIES["en"], None
+    last_user = items[user_indices[-1]]
+    user_text = _text(last_user)
+    language = detect_language(" ".join(_text(items[i]) for i in user_indices[-3:]))
+    called = {getattr(x, "name", "") for x in items[user_indices[-1] + 1 :] if _item_type(x) == "function_call"}
 
-    if last is not None and _item_type(last) == "function_call_output":
-        output = getattr(last, "output", "")
-        return f"{output.split('. ')[0].rstrip('.')}.", None
-    if last is None or not (_item_type(last) == "message" and getattr(last, "role", "") == "user"):
-        return REPLIES[language], None
+    name = extract_name(user_text)
+    if name and "save_customer_details" not in called:
+        return None, ("save_customer_details", {"name": name, "preferred_language": language})
 
-    text = _text(last).casefold()
-    if any(w in text for w in HUMAN_WORDS):
-        return None, ("request_human_handoff", {
+    lowered = user_text.casefold()
+    if any(w in lowered for w in HUMAN_WORDS):
+        intent = ("request_human_handoff", {
             "reason": "Caller asked to speak to a person",
             "preferred_language": language,
-            "customer_concern": f"Caller said: {_text(last)[:200]}",
+            "customer_concern": f"Caller said: {user_text[:200]}",
         })
-    if any(w in text for w in APPOINTMENT_WORDS):
-        return None, ("get_next_available_slots", {})
-    if any(w in text for w in QUESTION_WORDS):
-        return None, ("search_knowledge_base", {"query": _text(last)[:300]})
+    elif any(w in lowered for w in APPOINTMENT_WORDS):
+        intent = ("get_next_available_slots", {})
+    elif any(w in lowered for w in QUESTION_WORDS):
+        intent = ("search_knowledge_base", {"query": user_text[:300]})
+    else:
+        intent = None
+    if intent and intent[0] not in called:
+        return None, intent
+
+    last = items[-1]
+    if _item_type(last) == "function_call_output":
+        output = getattr(last, "output", "")
+        return f"{output.split('. ')[0].rstrip('.')}.", None
     return REPLIES[language], None
 
 
