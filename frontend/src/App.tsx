@@ -1,23 +1,34 @@
-import { Navigate, Route, Routes } from "react-router";
+import { Navigate, Outlet, Route, Routes } from "react-router";
 import { RequireRole } from "./auth/RequireRole";
 import type { Role } from "./auth/types";
 import { Layout } from "./components/Layout";
 import { RoleShell } from "./components/RoleShell";
+import { AdminDashboard } from "./pages/admin/AdminDashboard";
 import { HomePage } from "./pages/HomePage";
 import { LoginPage } from "./pages/LoginPage";
 import { PlaceholderPage } from "./pages/PlaceholderPage";
+import { ChangePasswordPage } from "./pages/receptionist/ChangePasswordPage";
 
-const TITLES: Record<Role, string> = {
-  admin: "Admin dashboard",
-  business: "Business dashboard",
-  receptionist: "Receptionist dashboard",
-};
-
-function RoleHome({ role }: { role: Role }) {
+function BusinessArea() {
   return (
-    <RequireRole role={role}>
+    <RequireRole role="business">
       <RoleShell>
-        <h1 className="text-2xl font-semibold">{TITLES[role]}</h1>
+        <h1 className="text-2xl font-semibold">Business dashboard</h1>
+      </RoleShell>
+    </RequireRole>
+  );
+}
+
+function ReceptionistArea() {
+  return (
+    <RequireRole role="receptionist">
+      <RoleShell
+        links={[
+          { to: "/receptionist", label: "Dashboard", end: true },
+          { to: "/receptionist/password", label: "Change password" },
+        ]}
+      >
+        <Outlet />
       </RoleShell>
     </RequireRole>
   );
@@ -28,10 +39,22 @@ export function AppRoutes() {
     <Routes>
       <Route element={<Layout />}>
         <Route index element={<HomePage />} />
-        {(["admin", "business", "receptionist"] as Role[]).map((role) => [
-          <Route key={`${role}-login`} path={`${role}/login`} element={<LoginPage role={role} />} />,
-          <Route key={role} path={role} element={<RoleHome role={role} />} />,
-        ])}
+        {(["admin", "business", "receptionist"] as Role[]).map((role) => (
+          <Route key={`${role}-login`} path={`${role}/login`} element={<LoginPage role={role} />} />
+        ))}
+        <Route
+          path="admin"
+          element={
+            <RequireRole role="admin">
+              <AdminDashboard />
+            </RequireRole>
+          }
+        />
+        <Route path="business" element={<BusinessArea />} />
+        <Route path="receptionist" element={<ReceptionistArea />}>
+          <Route index element={<h1 className="text-2xl font-semibold">Receptionist dashboard</h1>} />
+          <Route path="password" element={<ChangePasswordPage />} />
+        </Route>
         <Route path="home" element={<Navigate to="/" replace />} />
         <Route path="*" element={<PlaceholderPage title="Page not found" />} />
       </Route>
