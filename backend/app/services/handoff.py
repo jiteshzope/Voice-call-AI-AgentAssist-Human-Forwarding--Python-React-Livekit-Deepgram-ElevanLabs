@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from redis.asyncio import Redis
-from sqlalchemy import select
+from sqlalchemy import any_, literal, select
 
 from app.models.calls import Call, CallState
 from app.models.identity import Business, ReceptionistAssignment, ReceptionistProfile, User
@@ -149,7 +149,7 @@ class HandoffService:
                 .where(ReceptionistAssignment.business_id == uuid.UUID(business_id), User.is_active.is_(True))
             )
             if language:
-                query = query.where(ReceptionistProfile.languages.any(language))
+                query = query.where(literal(language) == any_(ReceptionistProfile.languages))
             ids = [str(r) for r in await session.scalars(query)]
         return ids, bool(ids)
 
