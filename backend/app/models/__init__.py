@@ -1,4 +1,5 @@
 from app.models.base import Base
+from app.models.chunks import DocumentChunk
 from app.models.identity import (
     Business,
     BusinessPhoneNumber,
@@ -16,6 +17,7 @@ __all__ = [
     "Booking",
     "BookingStatus",
     "Document",
+    "DocumentChunk",
     "DocumentStatus",
     "DocumentVersion",
     "OutboxEvent",
