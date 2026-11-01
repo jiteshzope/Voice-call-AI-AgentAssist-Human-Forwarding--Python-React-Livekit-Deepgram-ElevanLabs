@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from redis.asyncio import Redis
 
-from app.api import admin, auth, business, health, me
+from app.api import admin, auth, business, health, me, receptionist
 from app.config import Settings, get_settings
 from app.db import create_engine_for, create_sessionmaker
 from app.errors import install_error_handlers
@@ -45,7 +45,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_headers=["*"],
     )
     install_error_handlers(app)
-    for module in (health, auth, admin, me, business):
+    for module in (health, auth, admin, me, business, receptionist):
         app.include_router(module.router)
     return app
 

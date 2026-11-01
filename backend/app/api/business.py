@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
-from app.deps import BusinessUser, SessionDep
+from app.deps import BusinessUser, RedisDep, SessionDep
 from app.errors import Conflict, NotFound
 from app.models.identity import Business, BusinessPhoneNumber
 from app.services import booking as booking_service
@@ -153,11 +153,14 @@ async def list_slots(
 
 
 @router.post("/slots", response_model=SlotView, status_code=status.HTTP_201_CREATED)
-async def create_slot(body: SlotCreate, business: CurrentBusiness, session: SessionDep) -> SlotView:
-    return await booking_service.create_slot(session, business, body.date, body.start_time, body.end_time)
+async def create_slot(body: SlotCreate, business: CurrentBusiness, session: SessionDep, redis: RedisDep) -> SlotView:
+    slot = await booking_service.create_slot(session, business, body.date, body.start_time, body.end_time)
+    await booking_service.notify_slot_change(redis, business.id, slot.id)
+    return slot
 
 
 @router.delete("/slots/{slot_id}", status_code=204)
-async def delete_slot(slot_id: uuid.UUID, business: CurrentBusiness, session: SessionDep) -> Response:
+async def delete_slot(slot_id: uuid.UUID, business: CurrentBusiness, session: SessionDep, redis: RedisDep) -> Response:
     await booking_service.delete_slot(session, business.id, slot_id)
+    await booking_service.notify_slot_change(redis, business.id, slot_id)
     return Response(status_code=204)

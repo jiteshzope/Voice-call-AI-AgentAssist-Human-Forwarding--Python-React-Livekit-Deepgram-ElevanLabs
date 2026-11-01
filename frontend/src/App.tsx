@@ -9,7 +9,9 @@ import { SettingsPage } from "./pages/business/SettingsPage";
 import { HomePage } from "./pages/HomePage";
 import { LoginPage } from "./pages/LoginPage";
 import { PlaceholderPage } from "./pages/PlaceholderPage";
+import { BusinessWorkspace } from "./pages/receptionist/BusinessWorkspace";
 import { ChangePasswordPage } from "./pages/receptionist/ChangePasswordPage";
+import { ReceptionistHome } from "./pages/receptionist/ReceptionistHome";
 
 function BusinessArea() {
   return (
@@ -62,7 +64,8 @@ export function AppRoutes() {
           <Route path="settings" element={<SettingsPage />} />
         </Route>
         <Route path="receptionist" element={<ReceptionistArea />}>
-          <Route index element={<h1 className="text-2xl font-semibold">Receptionist dashboard</h1>} />
+          <Route index element={<ReceptionistHome />} />
+          <Route path="businesses/:businessId" element={<BusinessWorkspace />} />
           <Route path="password" element={<ChangePasswordPage />} />
         </Route>
         <Route path="home" element={<Navigate to="/" replace />} />

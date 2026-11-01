@@ -48,3 +48,24 @@ export async function apiToken(role: "admin" | "business" | "receptionist", acco
   if (!response.ok) throw new Error(`login failed: ${response.status}`);
   return ((await response.json()) as { access_token: string }).access_token;
 }
+
+/** A date far enough ahead to never collide with the seeded demo slots (next 7 working days). */
+export function futureDate(daysAhead: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + daysAhead);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/** Create a slot via the API on a random far-future day, retrying if that time is already taken. */
+export async function createFreeSlot(token: string): Promise<{ id: string; date: string }> {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const date = futureDate(90 + Math.floor(Math.random() * 600));
+    const response = await fetch(`${API}/api/business/slots`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ date, start_time: "08:00", end_time: "08:30" }),
+    });
+    if (response.status === 201) return response.json();
+  }
+  throw new Error("could not find a free slot time");
+}

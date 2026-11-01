@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.errors import EXCLUSION_VIOLATION, UNIQUE_VIOLATION, Conflict, Invalid, NotFound, sqlstate
 from app.models.identity import Business, User
 from app.models.scheduling import AppointmentSlot, BookedBy, Booking, BookingStatus
+from app.realtime.channels import publish_business_event
 
 MIN_SLOT_MINUTES = 5
 MAX_SLOT_MINUTES = 480
@@ -52,6 +53,13 @@ class CustomerDetails(BaseModel):
     customer_phone: str
     notes: str = ""
     preferred_language: str | None = None
+
+
+async def notify_slot_change(redis, business_id: uuid.UUID, slot_id) -> None:
+    """Tell connected owners/receptionists of this business to refresh (delivered by the realtime gateway)."""
+    await publish_business_event(
+        redis, str(business_id), {"type": "slot.updated", "business_id": str(business_id), "slot_id": str(slot_id)}
+    )
 
 
 def utcnow() -> datetime:

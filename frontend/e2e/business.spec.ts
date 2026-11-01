@@ -1,26 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { API, ACCOUNTS, apiToken, loginAs, sql } from "./helpers";
-
-/** A date far enough ahead to never collide with the seeded demo slots (next 7 working days). */
-function futureDate(daysAhead: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() + daysAhead);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
-/** Create a slot via the API on a random far-future day, retrying if that time is already taken. */
-export async function createFreeSlot(token: string): Promise<{ id: string; date: string }> {
-  for (let attempt = 0; attempt < 20; attempt++) {
-    const date = futureDate(90 + Math.floor(Math.random() * 600));
-    const response = await fetch(`${API}/api/business/slots`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ date, start_time: "08:00", end_time: "08:30" }),
-    });
-    if (response.status === 201) return response.json();
-  }
-  throw new Error("could not find a free slot time");
-}
+import { API, ACCOUNTS, apiToken, createFreeSlot, futureDate, loginAs, sql } from "./helpers";
 
 async function addSlot(page: import("@playwright/test").Page, date: string, start: string, end: string) {
   const form = page.getByRole("form", { name: "New slot" });
