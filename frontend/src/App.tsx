@@ -1,6 +1,7 @@
-import { Navigate, Outlet, Route, Routes } from "react-router";
+import { Navigate, Outlet, Route, Routes, useParams } from "react-router";
 import { RequireRole } from "./auth/RequireRole";
 import type { Role } from "./auth/types";
+import { KnowledgeSearch } from "./components/KnowledgeSearch";
 import { Layout } from "./components/Layout";
 import { RoleShell } from "./components/RoleShell";
 import { ConnectionIndicator } from "./realtime/RealtimeProvider";
@@ -53,6 +54,11 @@ function ReceptionistArea() {
   );
 }
 
+function WorkspaceWithSearch() {
+  const { businessId } = useParams<{ businessId: string }>();
+  return <BusinessWorkspace>{businessId && <KnowledgeSearch businessId={businessId} />}</BusinessWorkspace>;
+}
+
 export function AppRoutes() {
   return (
     <Routes>
@@ -76,7 +82,7 @@ export function AppRoutes() {
         </Route>
         <Route path="receptionist" element={<ReceptionistArea />}>
           <Route index element={<ReceptionistHome />} />
-          <Route path="businesses/:businessId" element={<BusinessWorkspace />} />
+          <Route path="businesses/:businessId" element={<WorkspaceWithSearch />} />
           <Route path="password" element={<ChangePasswordPage />} />
         </Route>
         <Route path="home" element={<Navigate to="/" replace />} />

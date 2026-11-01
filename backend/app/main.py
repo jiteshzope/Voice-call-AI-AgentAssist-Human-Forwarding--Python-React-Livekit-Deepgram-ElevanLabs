@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from redis.asyncio import Redis
 
-from app.api import admin, auth, business, documents, health, me, receptionist
+from app.api import admin, auth, business, documents, health, knowledge, me, receptionist
 from app.config import Settings, get_settings
 from app.db import create_engine_for, create_sessionmaker
 from app.errors import install_error_handlers
@@ -63,6 +63,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(documents.receptionist_router)
     app.include_router(gateway.router)
     app.include_router(gateway.internal_router)
+    app.include_router(knowledge.router)
+    app.include_router(knowledge.internal_router)
     return app
 
 
