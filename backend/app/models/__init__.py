@@ -1,4 +1,5 @@
 from app.models.base import Base
+from app.models.calls import Call, CallEvent, CallState, CallTranscriptEntry, Speaker
 from app.models.chunks import DocumentChunk
 from app.models.identity import (
     Business,
@@ -24,9 +25,14 @@ __all__ = [
     "OutboxStatus",
     "Base",
     "Business",
+    "Call",
+    "CallEvent",
+    "CallState",
+    "CallTranscriptEntry",
     "BusinessPhoneNumber",
     "ReceptionistAssignment",
     "ReceptionistProfile",
+    "Speaker",
     "User",
     "UserRole",
 ]

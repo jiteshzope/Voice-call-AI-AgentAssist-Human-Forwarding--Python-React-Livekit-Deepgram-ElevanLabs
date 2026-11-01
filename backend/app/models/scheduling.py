@@ -72,7 +72,7 @@ class Booking(Base, TimestampMixin):
         Enum(BookedBy, name="booked_by_type", values_callable=lambda e: [m.value for m in e])
     )
     booked_by_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
-    call_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, index=True)
+    call_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("calls.id", ondelete="SET NULL"), index=True)
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     cancelled_by_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
 
