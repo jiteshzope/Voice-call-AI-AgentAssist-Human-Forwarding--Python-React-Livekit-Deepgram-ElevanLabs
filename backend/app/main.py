@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from uuid import uuid4
 
 from fastapi import FastAPI
@@ -12,6 +13,8 @@ from app.api import admin, auth, business, documents, health, me, receptionist
 from app.config import Settings, get_settings
 from app.db import create_engine_for, create_sessionmaker
 from app.errors import install_error_handlers
+from app.realtime import gateway
+from app.realtime.registry import ConnectionRegistry
 
 logger = logging.getLogger("voiceai")
 
@@ -29,10 +32,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.redis = Redis.from_url(
             settings.redis_url, decode_responses=True, socket_connect_timeout=2, socket_timeout=5
         )
+        # Live sockets owned by this process, plus the subscriber relaying Redis pub/sub events to them.
+        app.state.connections = ConnectionRegistry()
+        subscriber_ready = asyncio.Event()
+        subscriber = asyncio.create_task(gateway.run_subscriber(app, subscriber_ready))
+        with suppress(TimeoutError):
+            await asyncio.wait_for(subscriber_ready.wait(), timeout=5)
         logger.info("FastAPI process %s started", app.state.process_id)
         try:
             yield
         finally:
+            subscriber.cancel()
+            with suppress(asyncio.CancelledError):
+                await subscriber
             await app.state.redis.aclose()
             await app.state.engine.dispose()
 
@@ -49,6 +61,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.include_router(module.router)
     app.include_router(documents.business_router)
     app.include_router(documents.receptionist_router)
+    app.include_router(gateway.router)
+    app.include_router(gateway.internal_router)
     return app
 
 

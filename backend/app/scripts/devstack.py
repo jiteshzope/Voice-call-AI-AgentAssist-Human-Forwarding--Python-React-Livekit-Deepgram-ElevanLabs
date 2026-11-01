@@ -30,6 +30,7 @@ E2E_ENV = {
     "EMBEDDING_PROVIDER": "mock",
     "VOICE_LLM_PROVIDER": "mock",
     "S3_KEY_PREFIX": "documents/e2e/",
+    "CORS_ORIGINS": "http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174",
 }
 
 
@@ -46,8 +47,8 @@ def _python(*args: str) -> list[str]:
 
 def build_processes(args: argparse.Namespace) -> list[tuple[str, list[str]]]:
     procs: list[tuple[str, list[str]]] = [
-        ("api-a", _python("-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000")),
-        ("api-b", _python("-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8001")),
+        ("api-a", _python("-m", "uvicorn", "app.main:app", "--host", args.host, "--port", "8000")),
+        ("api-b", _python("-m", "uvicorn", "app.main:app", "--host", args.host, "--port", "8001")),
     ]
     if not args.no_workers:
         if _has_module("app.workers.dispatcher"):
@@ -96,6 +97,9 @@ def main() -> None:
     parser.add_argument("--e2e", action="store_true", help="reset + seed the e2e database and mock LLM/embeddings")
     parser.add_argument("--no-workers", action="store_true", help="only start the two FastAPI processes")
     parser.add_argument("--voice", action="store_true", help="also start the LiveKit voice worker")
+    parser.add_argument(
+        "--host", default="127.0.0.1", help="bind address; use 0.0.0.0 when the nginx container load-balances"
+    )
     args = parser.parse_args()
 
     env = {**os.environ, "PYTHONUNBUFFERED": "1"}

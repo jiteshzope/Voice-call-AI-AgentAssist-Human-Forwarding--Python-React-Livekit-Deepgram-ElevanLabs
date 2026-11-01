@@ -22,6 +22,14 @@ const STATUS_STYLE: Record<DocumentItem["status"], string> = {
   failed: "bg-rose-50 text-rose-700",
 };
 
+const STATUS_RANK: Record<DocumentItem["status"], number> = {
+  uploaded: 0,
+  queued: 1,
+  processing: 2,
+  ready: 3,
+  failed: 3,
+};
+
 const STATUS_LABEL: Record<DocumentItem["status"], string> = {
   uploaded: "Uploaded",
   queued: "Queued",
@@ -76,14 +84,15 @@ export function DocumentsPage({ basePath = "/api/business/documents", canUpload 
     void reload();
   }, [reload]);
 
-  // Live ingestion status pushed over the WebSocket.
+  // Live ingestion status pushed over the WebSocket. Statuses only move forward, so a late event is ignored.
   useRealtimeEvent("document.status", (event) => {
+    const next = event.status as DocumentItem["status"];
     setDocs((current) =>
       current?.map((d) =>
-        d.id === event.document_id
+        d.id === event.document_id && STATUS_RANK[next] >= STATUS_RANK[d.status]
           ? {
               ...d,
-              status: event.status as DocumentItem["status"],
+              status: next,
               chunk_count: (event.chunk_count as number | undefined) ?? d.chunk_count,
               error: (event.error as string | null | undefined) ?? null,
             }

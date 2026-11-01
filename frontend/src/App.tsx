@@ -3,6 +3,8 @@ import { RequireRole } from "./auth/RequireRole";
 import type { Role } from "./auth/types";
 import { Layout } from "./components/Layout";
 import { RoleShell } from "./components/RoleShell";
+import { ConnectionIndicator } from "./realtime/RealtimeProvider";
+import { useRealtimeStatus } from "./realtime/useRealtimeEvent";
 import { AdminDashboard } from "./pages/admin/AdminDashboard";
 import { AppointmentsPage } from "./pages/business/AppointmentsPage";
 import { DocumentsPage } from "./pages/business/DocumentsPage";
@@ -14,10 +16,15 @@ import { BusinessWorkspace } from "./pages/receptionist/BusinessWorkspace";
 import { ChangePasswordPage } from "./pages/receptionist/ChangePasswordPage";
 import { ReceptionistHome } from "./pages/receptionist/ReceptionistHome";
 
+function LiveIndicator() {
+  return <ConnectionIndicator status={useRealtimeStatus()} />;
+}
+
 function BusinessArea() {
   return (
     <RequireRole role="business">
       <RoleShell
+        status={<LiveIndicator />}
         links={[
           { to: "/business", label: "Appointments", end: true },
           { to: "/business/documents", label: "Knowledge base" },
@@ -34,6 +41,7 @@ function ReceptionistArea() {
   return (
     <RequireRole role="receptionist">
       <RoleShell
+        status={<LiveIndicator />}
         links={[
           { to: "/receptionist", label: "Dashboard", end: true },
           { to: "/receptionist/password", label: "Change password" },
