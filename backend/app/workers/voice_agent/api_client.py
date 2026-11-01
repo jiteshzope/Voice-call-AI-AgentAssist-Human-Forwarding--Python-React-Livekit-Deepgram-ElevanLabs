@@ -63,9 +63,9 @@ class InternalApi:
     async def book(self, call_id: str, **body: Any) -> dict:
         return await self._request("POST", f"/internal/calls/{call_id}/bookings", json=body)
 
-    async def search(self, business_id: str, query: str) -> dict:
+    async def search(self, business_id: str, query: str, call_id: str | None = None) -> dict:
         return await self._request("POST", f"/internal/businesses/{business_id}/knowledge/search",
-                                   json={"query": query, "top_k": 3})
+                                   json={"query": query, "top_k": 3}, params={"call_id": call_id} if call_id else None)
 
     async def request_handoff(self, call_id: str, **body: Any) -> dict:
         return await self._request("POST", f"/internal/calls/{call_id}/request-handoff", json=body)

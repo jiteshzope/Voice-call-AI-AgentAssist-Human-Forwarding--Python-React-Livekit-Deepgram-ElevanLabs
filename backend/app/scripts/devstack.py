@@ -98,6 +98,9 @@ def main() -> None:
     parser.add_argument("--no-workers", action="store_true", help="only start the two FastAPI processes")
     parser.add_argument("--voice", action="store_true", help="also start the LiveKit voice worker")
     parser.add_argument(
+        "--live", action="store_true", help="with --e2e: use the real gpt-5-nano and OpenAI embeddings (paid)"
+    )
+    parser.add_argument(
         "--host", default="127.0.0.1", help="bind address; use 0.0.0.0 when the nginx container load-balances"
     )
     args = parser.parse_args()
@@ -105,6 +108,8 @@ def main() -> None:
     env = {**os.environ, "PYTHONUNBUFFERED": "1"}
     if args.e2e:
         env.update(E2E_ENV)
+        if args.live:
+            env.update({"LLM_PROVIDER": "openai", "EMBEDDING_PROVIDER": "openai", "VOICE_LLM_PROVIDER": "openai"})
         reset_database(env)
 
     children: list[subprocess.Popen] = []

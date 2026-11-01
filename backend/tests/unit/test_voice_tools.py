@@ -113,8 +113,23 @@ def test_prompt_contains_business_facts_and_rules() -> None:
     }
     prompt = build_instructions(context)
     for fact in ("Müller Haustechnik GmbH", "Boiler repair", "Mo–Fr 8–18", "Monday, 2026-11-02", "+494066969101",
-                 "search_knowledge_base", "request_human_handoff", "preferred language"):
+                 "search_knowledge_base", "request_human_handoff", "preferred_language", "john.smith@example.com"):
         assert fact in prompt
     assert "Müller Haustechnik GmbH" in greeting("Müller Haustechnik GmbH")
     assert "English" in greeting("X")
     assert transfer_line("de").startswith("Einen Moment") and transfer_line(None).startswith("One moment")
+
+
+@pytest.mark.parametrize(
+    ("spoken", "expected"),
+    [
+        ("John dot Smith at Example dot com", "john.smith@example.com"),
+        ("anna underscore b at web dot de", "anna_b@web.de"),
+        ("max punkt mustermann ät gmx punkt de", "max.mustermann@gmx.de"),
+        ("ok@example.com", "ok@example.com"),
+    ],
+)
+def test_spoken_emails_are_normalised(spoken: str, expected: str) -> None:
+    from app.workers.voice_agent.tools import normalize_spoken_email
+
+    assert normalize_spoken_email(spoken) == expected

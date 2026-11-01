@@ -11,10 +11,22 @@ import contextlib
 import json
 import logging
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 from livekit import rtc
-from livekit.agents import Agent, AgentServer, AgentSession, JobContext, JobProcess, RunContext, function_tool, llm
+from livekit.agents import (
+    Agent,
+    AgentServer,
+    AgentSession,
+    JobContext,
+    JobProcess,
+    RunContext,
+    StopResponse,
+    TurnHandlingOptions,
+    function_tool,
+    llm,
+)
 from livekit.agents.voice import room_io
 
 # Plugins must be imported (registered) on the main thread at module import, not lazily inside job threads.
@@ -25,7 +37,7 @@ from app.config import Settings, get_settings
 from app.services.livekit_service import customer_identity
 from app.workers.voice_agent.api_client import InternalApi, InternalApiError
 from app.workers.voice_agent.control import ControlCallbacks, run_call_control
-from app.workers.voice_agent.prompts import build_instructions, greeting, transfer_line
+from app.workers.voice_agent.prompts import build_instructions, filler_line, greeting, hold_line, transfer_line
 from app.workers.voice_agent.tools import ReceptionistTools
 
 logger = logging.getLogger("voiceai.agent")
@@ -34,9 +46,23 @@ HANDOVER_SPEECH_TIMEOUT_S = 4.0
 
 
 class ReceptionistAgent(Agent):
-    def __init__(self, instructions: str, tools: ReceptionistTools, chat_ctx: llm.ChatContext | None = None):
+    def __init__(
+        self,
+        instructions: str,
+        tools: ReceptionistTools,
+        chat_ctx: llm.ChatContext | None = None,
+        language_hint: Callable[[], str | None] | None = None,
+    ):
         super().__init__(instructions=instructions, chat_ctx=chat_ctx)
         self.tools_impl = tools
+        self._language_hint = language_hint or (lambda: None)
+
+    def _filler(self, context: RunContext) -> None:
+        """Speak a short 'one moment' while a lookup runs, so the caller is not left in silence (not added to the
+        LLM context)."""
+        language = self.tools_impl.preferred_language or self._language_hint()
+        with contextlib.suppress(Exception):
+            context.session.say(filler_line(language), add_to_chat_ctx=False)
 
     @function_tool
     async def get_available_slots(self, context: RunContext, date: str) -> str:
@@ -45,11 +71,13 @@ class ReceptionistAgent(Agent):
         Args:
             date: The day in YYYY-MM-DD format, resolved from what the caller said.
         """
+        self._filler(context)
         return await self.tools_impl.get_available_slots(date)
 
     @function_tool
     async def get_next_available_slots(self, context: RunContext) -> str:
         """Find the earliest day that still has free appointment slots, with all free slots on that day."""
+        self._filler(context)
         return await self.tools_impl.get_next_available_slots()
 
     @function_tool
@@ -101,6 +129,7 @@ class ReceptionistAgent(Agent):
         Args:
             query: The caller's question, rephrased as a search query.
         """
+        self._filler(context)
         return await self.tools_impl.search_knowledge_base(query)
 
     @function_tool
@@ -118,7 +147,12 @@ class ReceptionistAgent(Agent):
             preferred_language: ISO 639-1 code of the caller's preferred language (de, en, hi, es, ...).
             customer_concern: One English sentence summarising what the caller needs, for the receptionist.
         """
-        return await self.tools_impl.request_human_handoff(reason, preferred_language, customer_concern)
+        result = await self.tools_impl.request_human_handoff(reason, preferred_language, customer_concern)
+        if self.tools_impl.last_handoff_status in ("offered", "already_in_progress"):
+            # Say the hold line ourselves instead of waiting for a second LLM round trip.
+            context.session.say(hold_line(self.tools_impl.preferred_language or preferred_language))
+            raise StopResponse()
+        return result
 
 
 class TranscriptRecorder:
@@ -187,6 +221,8 @@ def build_session(settings: Settings, vad: Any) -> AgentSession:
         tts=elevenlabs.TTS(**tts_kwargs),
         vad=vad,
         max_tool_steps=4,
+        # Start generating while the caller's final words are still being transcribed (lower reply latency).
+        turn_handling=TurnHandlingOptions(preemptive_generation={"enabled": True}),
     )
 
 
@@ -283,7 +319,9 @@ async def entrypoint(ctx: JobContext) -> None:
     await asyncio.wait_for(registered.wait(), timeout=10)
 
     await session.start(
-        agent=ReceptionistAgent(build_instructions(context), tools),
+        agent=ReceptionistAgent(
+            build_instructions(context), tools, language_hint=lambda: recorder.last_user_language
+        ),
         room=ctx.room,
         # Listen only to the caller, never to a receptionist who joins later; the room must outlive this session.
         room_options=room_io.RoomOptions(participant_identity=customer, delete_room_on_close=False),

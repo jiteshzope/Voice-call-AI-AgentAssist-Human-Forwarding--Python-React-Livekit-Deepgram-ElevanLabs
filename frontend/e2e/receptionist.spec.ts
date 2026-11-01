@@ -17,7 +17,7 @@ test("Anna books and unbooks a slot; the owner sees both changes", async ({ brow
   await expect(anna.getByRole("region", { name: "Business information" })).toContainText("Opening hours");
 
   const row = anna.getByTestId(`slot-${slot.id}`);
-  await row.getByRole("button", { name: "Book" }).click();
+  await row.getByRole("button", { name: "Book", exact: true }).click();
   const modal = anna.getByRole("dialog");
   await modal.getByLabel("Customer name").fill("Max Mustermann");
   await modal.getByLabel("Email").fill("not-an-email");

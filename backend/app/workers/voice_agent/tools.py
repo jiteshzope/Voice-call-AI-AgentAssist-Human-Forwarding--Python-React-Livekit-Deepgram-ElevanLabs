@@ -4,6 +4,7 @@ speakable sentence instead of an exception so the conversation can continue."""
 from __future__ import annotations
 
 import logging
+import re
 from datetime import date
 
 from app.workers.voice_agent.api_client import InternalApi, InternalApiError
@@ -12,6 +13,25 @@ from app.workers.voice_agent.prompts import LANGUAGE_NAMES
 logger = logging.getLogger(__name__)
 
 BACKEND_TROUBLE = "The booking system is not reachable right now. Apologise and offer to take a message or call back."
+
+
+_SPOKEN_EMAIL_PARTS = [
+    (r"\s*\b(?:at|ät|arroba|बजे)\b\s*", "@"),
+    (r"\s*\b(?:dot|punkt|punto|डॉट)\b\s*", "."),
+    (r"\s*\b(?:underscore|unterstrich)\b\s*", "_"),
+    (r"\s*\b(?:dash|hyphen|minus|bindestrich)\b\s*", "-"),
+]
+
+
+def normalize_spoken_email(value: str | None) -> str | None:
+    """Speech-to-text often returns 'john dot smith at example dot com'; turn it into john.smith@example.com."""
+    if not value:
+        return value
+    text = value.strip().lower()
+    if "@" not in text:
+        for pattern, replacement in _SPOKEN_EMAIL_PARTS:
+            text = re.sub(pattern, replacement, text)
+    return re.sub(r"\s+", "", text).strip(".")
 
 
 def _format_slots(day: str | None, slots: list[dict], limit: int = 6) -> str:
@@ -29,6 +49,7 @@ class ReceptionistTools:
         self.call_id = call_id
         self.business_id = business_id
         self.preferred_language: str | None = None
+        self.last_handoff_status: str | None = None
 
     async def get_available_slots(self, day: str) -> str:
         try:
@@ -55,6 +76,7 @@ class ReceptionistTools:
     async def book_appointment(
         self, slot_id: str, customer_name: str, customer_email: str, customer_phone: str, notes: str = ""
     ) -> str:
+        customer_email = normalize_spoken_email(customer_email) or customer_email
         try:
             slot = await self.api.book(
                 self.call_id,
@@ -88,6 +110,7 @@ class ReceptionistTools:
         preferred_language: str | None = None,
         concern: str | None = None,
     ) -> str:
+        email = normalize_spoken_email(email)
         if preferred_language:
             preferred_language = preferred_language.strip().lower()[:2]
             if preferred_language not in LANGUAGE_NAMES:
@@ -109,7 +132,7 @@ class ReceptionistTools:
 
     async def search_knowledge_base(self, query: str) -> str:
         try:
-            data = await self.api.search(self.business_id, query)
+            data = await self.api.search(self.business_id, query, self.call_id)
         except InternalApiError as exc:
             logger.warning("search failed: %s", exc)
             return "The knowledge base is not reachable. Say you will find out and offer a callback."
@@ -131,6 +154,7 @@ class ReceptionistTools:
             logger.warning("request_handoff failed: %s", exc)
             return "Transferring is not possible right now. Apologise and offer to book a callback appointment."
         status = result.get("status")
+        self.last_handoff_status = status
         language_name = LANGUAGE_NAMES.get(language or "", "the caller's language")
         if status == "offered":
             return (

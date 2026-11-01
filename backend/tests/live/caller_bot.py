@@ -67,6 +67,7 @@ class CallerBot:
     _source: rtc.AudioSource | None = None
     _speech_ended_at: float | None = None
     first_agent_audio_latencies: list[float] = field(default_factory=list)
+    agent_identity: str | None = None
 
     @property
     def call_id(self) -> str:
@@ -121,6 +122,7 @@ class CallerBot:
             if time.monotonic() > deadline:
                 raise TimeoutError("agent did not join the room")
             await asyncio.sleep(0.2)
+        self.agent_identity = self.agent().identity  # remembered: the agent leaves the room after a handoff
 
     async def wait_until_listening(self, timeout: float = 45, settle: float = 1.2) -> None:
         """Wait until the agent has finished speaking (state 'listening' for `settle` seconds)."""
@@ -153,8 +155,7 @@ class CallerBot:
         await self._push(b"\x00\x00" * int(TTS_RATE * 1.5))  # trailing silence ends the turn
 
     def agent_lines(self) -> list[str]:
-        agent = self.agent()
-        identity = agent.identity if agent else None
+        identity = self.agent_identity or (self.agent().identity if self.agent() else None)
         return [t.text for t in self.transcripts if identity and t.speaker == identity]
 
     def caller_lines(self) -> list[str]:

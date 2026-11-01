@@ -3,8 +3,8 @@
  * Requires: backend `devstack --e2e --voice`. Skipped unless E2E_VOICE=1.
  */
 import { expect, test, type Page } from "@playwright/test";
-import { ACCOUNTS, loginAs, sql } from "./helpers";
-import { callerBrowser, callerWav, placeCall } from "./voice";
+import { API, ACCOUNTS, apiToken, loginAs, sql } from "./helpers";
+import { callerBrowser, callerWav, endCallQuietly, placeCall } from "./voice";
 
 test.skip(process.env.E2E_VOICE !== "1", "set E2E_VOICE=1 with the voice worker running");
 test.setTimeout(240_000);
@@ -31,8 +31,9 @@ test("receptionist accepts, sees the AI context, talks live, books with prefille
 
   const browser = await callerBrowser(callerWav("handoff-en", HANDOFF_UTTERANCE));
   const caller = await (await browser.newContext({ permissions: ["microphone"] })).newPage();
+  let callId: string | undefined;
   try {
-    const { callId } = await placeCall(caller, baseURL!, "+494066969102");
+    ({ callId } = await placeCall(caller, baseURL!, "+494066969102"));
 
     // AC-12.1 — the ring overlay with business, language, concern, countdown and green/red buttons
     const overlay = anna.getByRole("alertdialog", { name: "Incoming call" });
@@ -66,7 +67,7 @@ test("receptionist accepts, sees the AI context, talks live, books with prefille
 
     // AC-12.4 — booking prefilled with what the AI collected, linked to the call
     const slots = anna.getByRole("region", { name: "Appointment slots" });
-    await slots.getByRole("button", { name: "Book" }).first().click();
+    await slots.getByRole("button", { name: "Book", exact: true }).first().click();
     const modal = anna.getByRole("dialog");
     await expect(modal.getByLabel("Customer name")).toHaveValue("John Smith");
     await expect(modal.getByLabel("Phone")).toHaveValue("+494066969102");
@@ -82,6 +83,7 @@ test("receptionist accepts, sees the AI context, talks live, books with prefille
     await expect(caller.getByRole("heading", { name: "Call ended" })).toBeVisible({ timeout: 20_000 });
     expect(sql(`SELECT status FROM calls WHERE id = '${callId}'`)).toBe("ended");
   } finally {
+    await endCallQuietly(API, await apiToken("receptionist", ACCOUNTS.anna), callId);
     await browser.close();
   }
 });
@@ -98,8 +100,9 @@ test("declining passes the call to the next eligible receptionist", async ({ bro
 
   const callerBrowserInstance = await callerBrowser(callerWav("handoff-en", HANDOFF_UTTERANCE));
   const caller = await (await callerBrowserInstance.newContext({ permissions: ["microphone"] })).newPage();
+  let callId: string | undefined;
   try {
-    await placeCall(caller, baseURL!, "+494066969102");
+    ({ callId } = await placeCall(caller, baseURL!, "+494066969102"));
     const first = await waitForOffer([anna, ravi]);
     const second = first === anna ? ravi : anna;
     await first.getByRole("button", { name: "Decline call" }).click();
@@ -116,6 +119,9 @@ test("declining passes the call to the next eligible receptionist", async ({ bro
     await second.getByRole("dialog").getByRole("button", { name: "End call" }).click();
     await expect(second.getByTestId("call-ended-banner")).toBeVisible();
   } finally {
+    for (const account of [ACCOUNTS.anna, ACCOUNTS.ravi]) {
+      await endCallQuietly(API, await apiToken("receptionist", account), callId);
+    }
     await callerBrowserInstance.close();
     await annaCtx.close();
     await raviCtx.close();

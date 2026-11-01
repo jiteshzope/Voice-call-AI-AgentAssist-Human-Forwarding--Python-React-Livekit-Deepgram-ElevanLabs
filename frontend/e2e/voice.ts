@@ -11,9 +11,9 @@ export const PYTHON = path.join(BACKEND, ".venv", process.platform === "win32" ?
 const GENERATED = path.join(HERE, ".generated");
 
 /** A WAV of the caller saying `text` (generated once with TTS, then cached). */
-export function callerWav(name: string, text: string, lead = 9): string {
+export function callerWav(name: string, text: string, lead = 15): string {
   mkdirSync(GENERATED, { recursive: true });
-  const file = path.join(GENERATED, `${name}.wav`);
+  const file = path.join(GENERATED, `${name}-lead${lead}.wav`);
   if (!existsSync(file)) {
     execFileSync(PYTHON, ["-m", "tests.live.make_fake_mic_wav", file, text, "--lead", String(lead)], { cwd: BACKEND });
   }
@@ -30,6 +30,16 @@ export async function callerBrowser(wav: string): Promise<Browser> {
       "--autoplay-policy=no-user-gesture-required",
     ],
   });
+}
+
+/** Best-effort: end a call as the given receptionist so a failed test cannot leave them busy for the next one. */
+export async function endCallQuietly(api: string, token: string, callId: string | undefined) {
+  if (!callId) return;
+  try {
+    await fetch(`${api}/api/calls/${callId}/complete`, { method: "POST", headers: { Authorization: `Bearer ${token}` } });
+  } catch {
+    /* already ended */
+  }
 }
 
 export async function placeCall(page: Page, baseURL: string, customer: string, business = "+493023125100") {

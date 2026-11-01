@@ -33,6 +33,12 @@ async def _call_and_business(session, call_id: uuid.UUID) -> tuple[Call, Busines
     return call, await session.get(Business, call.business_id)
 
 
+async def _tool_event(session, call_id: uuid.UUID, tool: str, data: dict) -> None:
+    """Audit trail of the AI's tool calls (shown in call history and used by the live scenario report)."""
+    await call_service.record_event(session, call_id, f"tool.{tool}", data)
+    await session.commit()
+
+
 class WorkerReady(BaseModel):
     voice_session_id: str = Field(min_length=8, max_length=64)
 
@@ -133,15 +139,17 @@ async def update_customer(call_id: uuid.UUID, body: CustomerDetailsUpdate, sessi
 
 @router.get("/{call_id}/slots")
 async def slots_on(call_id: uuid.UUID, session: SessionDep, day: Annotated[date, Query(alias="date")]) -> dict:
-    _, business = await _call_and_business(session, call_id)
+    call, business = await _call_and_business(session, call_id)
     slots = await booking_service.available_slots_on(session, business, day)
+    await _tool_event(session, call.id, "get_available_slots", {"date": day.isoformat(), "found": len(slots)})
     return {"date": day.isoformat(), "slots": [s.model_dump(mode="json") for s in slots]}
 
 
 @router.get("/{call_id}/slots/next")
 async def next_slots(call_id: uuid.UUID, session: SessionDep) -> dict:
-    _, business = await _call_and_business(session, call_id)
+    call, business = await _call_and_business(session, call_id)
     day, slots = await booking_service.next_available_slots(session, business)
+    await _tool_event(session, call.id, "get_next_available_slots", {"date": day.isoformat() if day else None})
     return {"date": day.isoformat() if day else None, "slots": [s.model_dump(mode="json") for s in slots]}
 
 
@@ -175,6 +183,7 @@ async def book(call_id: uuid.UUID, body: AgentBooking, session: SessionDep, redi
         booked_by_type=BookedBy.ai,
         call_id=call.id,
     )
+    await _tool_event(session, call.id, "book_appointment", {"slot_id": slot.id, "date": slot.date.isoformat()})
     await publish_business_event(redis, str(business.id), {"type": "slot.updated", "business_id": str(business.id),
                                                             "slot_id": slot.id})
     return slot.model_dump(mode="json")

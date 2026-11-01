@@ -10,7 +10,9 @@ from app.api.receptionist import AssignedBusiness
 from app.deps import SessionDep, require_internal_token
 from app.errors import NotFound
 from app.llm.provider import LLM, get_llm
+from app.models.calls import Call
 from app.models.identity import Business
+from app.services.calls import record_event
 from app.rag import retrieval
 from app.rag.embeddings import Embedder, get_embedder
 from app.rag.retrieval import SearchResult
@@ -76,11 +78,16 @@ async def business_search(
 
 @internal_router.post("/businesses/{business_id}/knowledge/search", response_model=SearchResult)
 async def internal_search(
-    business_id: uuid.UUID, body: SearchRequest, request: Request, session: SessionDep
+    business_id: uuid.UUID, body: SearchRequest, request: Request, session: SessionDep, call_id: uuid.UUID | None = None
 ) -> SearchResult:
     if await session.get(Business, business_id) is None:
         raise NotFound("Business not found")
     # The voice agent needs low latency: no LLM rerank unless explicitly requested.
     if body.rerank is None:
         body.rerank = False
-    return await _search(request, session, business_id, body)
+    result = await _search(request, session, business_id, body)
+    if call_id is not None and await session.get(Call, call_id) is not None:
+        await record_event(session, call_id, "tool.search_knowledge_base",
+                           {"query": body.query, "top": [p.heading for p in result.passages[:3]]})
+        await session.commit()
+    return result

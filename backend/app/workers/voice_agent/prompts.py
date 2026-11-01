@@ -9,6 +9,32 @@ LANGUAGE_NAMES = {
     "hi": "Hindi", "pt": "Portuguese", "nl": "Dutch", "ru": "Russian", "ja": "Japanese",
 }
 
+FILLER_LINES = {
+    "de": "Einen Moment, ich schaue nach.",
+    "en": "One moment, let me check.",
+    "hi": "एक क्षण, मैं देखता हूँ।",
+    "es": "Un momento, lo compruebo.",
+    "fr": "Un instant, je vérifie.",
+    "it": "Un attimo, controllo subito.",
+    "pt": "Um momento, vou verificar.",
+    "nl": "Een moment, ik kijk het even na.",
+    "ru": "Одну минуту, сейчас проверю.",
+    "ja": "少々お待ちください、確認します。",
+}
+
+HOLD_LINES = {
+    "de": "Ich verbinde Sie mit einer Kollegin, bitte bleiben Sie kurz dran.",
+    "en": "I'm connecting you to a colleague now, please hold for a moment.",
+    "hi": "मैं आपको अपने सहकर्मी से जोड़ रहा हूँ, कृपया एक क्षण लाइन पर बने रहें।",
+    "es": "Le paso con una compañera, por favor espere un momento.",
+    "fr": "Je vous mets en relation avec une collègue, merci de patienter un instant.",
+    "it": "La metto in contatto con una collega, resti in linea un momento.",
+    "pt": "Vou transferi-lo para uma colega, aguarde um momento por favor.",
+    "nl": "Ik verbind u door met een collega, blijft u even aan de lijn.",
+    "ru": "Соединяю вас с коллегой, пожалуйста, оставайтесь на линии.",
+    "ja": "担当者におつなぎしますので、少々お待ちください。",
+}
+
 TRANSFER_LINES = {
     "de": "Einen Moment bitte, ich verbinde Sie jetzt mit meiner Kollegin.",
     "en": "One moment please, I'm connecting you to my colleague now.",
@@ -28,6 +54,14 @@ def greeting(business_name: str) -> str:
         f"Guten Tag, hier ist {business_name}, Sie sprechen mit dem digitalen Assistenten. "
         "Wie kann ich Ihnen helfen? You can also speak English."
     )
+
+
+def filler_line(language: str | None) -> str:
+    return FILLER_LINES.get(language or "", FILLER_LINES["en"])
+
+
+def hold_line(language: str | None) -> str:
+    return HOLD_LINES.get(language or "", HOLD_LINES["en"])
 
 
 def transfer_line(language: str | None) -> str:
@@ -51,6 +85,7 @@ def build_instructions(context: dict[str, Any]) -> str:
 - Never claim an action you have not performed: only say you are checking, booking or transferring in the same turn
   in which you call the matching tool. If you did not call the tool, do not say it happened.
 - Help first. Never answer a request with only a question about language.
+- Ask one question at a time and keep every reply to at most two short sentences.
 
 # Style
 - This is a voice call. Reply in one or two short, natural sentences. No lists, markdown, emojis or URLs.
@@ -58,9 +93,9 @@ def build_instructions(context: dict[str, Any]) -> str:
 
 # Language
 - You greeted the caller in German and offered English. Always reply in the language of the caller's last message.
-- After you have helped with their first request, add one short question in that language asking whether it is
-  their preferred language. When they confirm or switch, call save_customer_details with preferred_language as an
-  ISO code ({languages}).
+- Ask once per call — never again — whether that language is their preferred one, after helping with their first
+  request. When they confirm or switch, call save_customer_details with preferred_language as an ISO code
+  ({languages}).
 
 # Knowledge
 - Never invent facts. For any question about prices, fees, costs, policies, warranty or services, call
@@ -71,8 +106,10 @@ def build_instructions(context: dict[str, Any]) -> str:
 - When the caller asks about a specific day, call get_available_slots with that day as YYYY-MM-DD (resolve words
   like "tomorrow" or "on Friday" from today's date). For "the next free appointment" call get_next_available_slots.
   Offer at most three options.
-- Before booking collect the caller's full name, email address (repeat it back) and phone number (offer to use the
-  caller ID). Then call book_appointment with the chosen slot_id. Confirm the booked day and time.
+- Before booking collect the caller's full name, email address and phone number (offer to use the caller ID).
+  Callers say emails aloud ("john dot smith at example dot com"): write them in standard form
+  (john.smith@example.com) before calling a tool. As soon as you have slot, name, email and phone, call
+  book_appointment with the chosen slot_id, then confirm the booked day and time.
 
 # Caller details
 - Whenever you learn the caller's name, email, phone number or the reason for the call, call save_customer_details.
