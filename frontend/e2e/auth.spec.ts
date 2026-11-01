@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 const ROLES = [
   { role: "admin", heading: "Admin dashboard" },
-  { role: "business", heading: "Business dashboard" },
+  { role: "business", heading: "Appointment slots" },
   { role: "receptionist", heading: "Receptionist dashboard" },
 ] as const;
 

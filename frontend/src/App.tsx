@@ -4,6 +4,8 @@ import type { Role } from "./auth/types";
 import { Layout } from "./components/Layout";
 import { RoleShell } from "./components/RoleShell";
 import { AdminDashboard } from "./pages/admin/AdminDashboard";
+import { AppointmentsPage } from "./pages/business/AppointmentsPage";
+import { SettingsPage } from "./pages/business/SettingsPage";
 import { HomePage } from "./pages/HomePage";
 import { LoginPage } from "./pages/LoginPage";
 import { PlaceholderPage } from "./pages/PlaceholderPage";
@@ -12,8 +14,13 @@ import { ChangePasswordPage } from "./pages/receptionist/ChangePasswordPage";
 function BusinessArea() {
   return (
     <RequireRole role="business">
-      <RoleShell>
-        <h1 className="text-2xl font-semibold">Business dashboard</h1>
+      <RoleShell
+        links={[
+          { to: "/business", label: "Appointments", end: true },
+          { to: "/business/settings", label: "Settings" },
+        ]}
+      >
+        <Outlet />
       </RoleShell>
     </RequireRole>
   );
@@ -50,7 +57,10 @@ export function AppRoutes() {
             </RequireRole>
           }
         />
-        <Route path="business" element={<BusinessArea />} />
+        <Route path="business" element={<BusinessArea />}>
+          <Route index element={<AppointmentsPage />} />
+          <Route path="settings" element={<SettingsPage />} />
+        </Route>
         <Route path="receptionist" element={<ReceptionistArea />}>
           <Route index element={<h1 className="text-2xl font-semibold">Receptionist dashboard</h1>} />
           <Route path="password" element={<ChangePasswordPage />} />

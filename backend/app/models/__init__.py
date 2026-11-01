@@ -7,8 +7,13 @@ from app.models.identity import (
     User,
     UserRole,
 )
+from app.models.scheduling import AppointmentSlot, BookedBy, Booking, BookingStatus
 
 __all__ = [
+    "AppointmentSlot",
+    "BookedBy",
+    "Booking",
+    "BookingStatus",
     "Base",
     "Business",
     "BusinessPhoneNumber",

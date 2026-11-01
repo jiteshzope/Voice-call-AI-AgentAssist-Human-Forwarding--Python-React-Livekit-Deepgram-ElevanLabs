@@ -1,4 +1,5 @@
 import { expect, type Page } from "@playwright/test";
+import { execFileSync } from "node:child_process";
 
 export const API = process.env.E2E_API_URL ?? "http://127.0.0.1:8000";
 
@@ -23,6 +24,15 @@ export async function loginAs(
   }
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).toHaveURL(new RegExp(`/${role}$`));
+}
+
+/** Run SQL against the e2e database (for fixtures the public API cannot create). */
+export function sql(statement: string): string {
+  return execFileSync(
+    "docker",
+    ["exec", "-i", "voiceai-postgres-1", "psql", "-U", "voiceai", "-d", "voiceai_e2e", "-tA", "-c", statement],
+    { encoding: "utf-8" },
+  ).trim();
 }
 
 export function uniqueSuffix(): string {

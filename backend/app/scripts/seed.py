@@ -119,10 +119,57 @@ def seed(session: Session) -> dict[str, int]:
     return created
 
 
+DEMO_SLOT_TIMES = [(9, 0), (10, 0), (11, 0), (14, 0), (15, 0), (16, 0)]
+
+
+def seed_demo_slots(session: Session, days: int = 7) -> int:
+    """30-minute slots on the next `days` working days, only if the business has no future slots yet."""
+    from datetime import UTC, datetime, time, timedelta
+    from zoneinfo import ZoneInfo
+
+    from app.models.scheduling import AppointmentSlot
+
+    owner = session.scalar(sa.select(User).where(User.email == BUSINESS_OWNER["email"]))
+    business = session.scalar(sa.select(Business).where(Business.owner_user_id == owner.id)) if owner else None
+    if business is None:
+        return 0
+    now = datetime.now(UTC)
+    has_future = session.scalar(
+        sa.select(AppointmentSlot.id)
+        .where(AppointmentSlot.business_id == business.id, AppointmentSlot.start_at > now)
+        .limit(1)
+    )
+    if has_future:
+        return 0
+    tz = ZoneInfo(business.timezone)
+    day = datetime.now(tz).date()
+    created = 0
+    while created < days * len(DEMO_SLOT_TIMES):
+        day += timedelta(days=1)
+        if day.weekday() == 6:  # closed on Sundays
+            continue
+        for hour, minute in DEMO_SLOT_TIMES:
+            start = datetime.combine(day, time(hour, minute), tzinfo=tz)
+            session.add(
+                AppointmentSlot(business_id=business.id, start_at=start.astimezone(UTC),
+                                end_at=(start + timedelta(minutes=30)).astimezone(UTC))
+            )
+            created += 1
+    session.flush()
+    return created
+
+
 def main() -> None:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Seed demo data")
+    parser.add_argument("--with-slots", action="store_true", help="also create demo appointment slots")
+    args = parser.parse_args()
     engine = sa.create_engine(get_settings().sync_database_url)
     with Session(engine) as session, session.begin():
         created = seed(session)
+        if args.with_slots:
+            created["slots"] = seed_demo_slots(session)
     engine.dispose()
     print("Seed complete:", ", ".join(f"{k} +{v}" for k, v in created.items()))
 

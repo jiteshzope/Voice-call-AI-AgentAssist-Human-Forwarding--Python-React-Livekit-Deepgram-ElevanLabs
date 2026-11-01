@@ -79,7 +79,7 @@ def reset_database(env: dict[str, str]) -> None:
     engine.dispose()
     subprocess.run(_python("-m", "alembic", "upgrade", "head"), cwd=BACKEND_DIR, env=env, check=True)
     if _has_module("app.scripts.seed"):
-        subprocess.run(_python("-m", "app.scripts.seed"), cwd=BACKEND_DIR, env=env, check=True)
+        subprocess.run(_python("-m", "app.scripts.seed", "--with-slots"), cwd=BACKEND_DIR, env=env, check=True)
     import redis
 
     redis.Redis.from_url(env["REDIS_URL"]).flushdb()
