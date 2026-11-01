@@ -1,0 +1,78 @@
+"""HTTP client for FastAPI's `/internal/*` endpoints (service-token authenticated)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import httpx
+
+
+class InternalApiError(Exception):
+    def __init__(self, status: int, detail: str):
+        super().__init__(detail)
+        self.status = status
+        self.detail = detail
+
+
+class InternalApi:
+    def __init__(self, base_url: str, token: str, *, transport: httpx.AsyncBaseTransport | None = None):
+        self._client = httpx.AsyncClient(
+            base_url=base_url.rstrip("/"),
+            headers={"X-Internal-Token": token},
+            timeout=httpx.Timeout(10.0, connect=5.0),
+            transport=transport,
+        )
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+    async def _request(self, method: str, path: str, **kwargs) -> Any:
+        try:
+            response = await self._client.request(method, path, **kwargs)
+        except httpx.HTTPError as exc:
+            raise InternalApiError(0, f"backend unreachable: {exc}") from exc
+        if response.status_code >= 400:
+            try:
+                detail = response.json().get("detail", response.text)
+            except ValueError:
+                detail = response.text
+            raise InternalApiError(response.status_code, str(detail))
+        return response.json()
+
+    async def worker_ready(self, call_id: str, voice_session_id: str) -> dict:
+        return await self._request("POST", f"/internal/calls/{call_id}/worker-ready",
+                                   json={"voice_session_id": voice_session_id})
+
+    async def context(self, call_id: str) -> dict:
+        return await self._request("GET", f"/internal/calls/{call_id}/context")
+
+    async def add_transcript(self, call_id: str, seq: int, speaker: str, text: str, language: str | None) -> dict:
+        return await self._request("POST", f"/internal/calls/{call_id}/transcript",
+                                   json={"seq": seq, "speaker": speaker, "text": text, "language": language})
+
+    async def save_customer(self, call_id: str, **fields: Any) -> dict:
+        body = {k: v for k, v in fields.items() if v}
+        return await self._request("PATCH", f"/internal/calls/{call_id}/customer", json=body)
+
+    async def slots_on(self, call_id: str, day: str) -> dict:
+        return await self._request("GET", f"/internal/calls/{call_id}/slots", params={"date": day})
+
+    async def next_slots(self, call_id: str) -> dict:
+        return await self._request("GET", f"/internal/calls/{call_id}/slots/next")
+
+    async def book(self, call_id: str, **body: Any) -> dict:
+        return await self._request("POST", f"/internal/calls/{call_id}/bookings", json=body)
+
+    async def search(self, business_id: str, query: str) -> dict:
+        return await self._request("POST", f"/internal/businesses/{business_id}/knowledge/search",
+                                   json={"query": query, "top_k": 3})
+
+    async def request_handoff(self, call_id: str, **body: Any) -> dict:
+        return await self._request("POST", f"/internal/calls/{call_id}/request-handoff", json=body)
+
+    async def ai_stopped(self, call_id: str, voice_session_id: str, handoff_id: str) -> dict:
+        return await self._request("POST", f"/internal/calls/{call_id}/ai-stopped",
+                                   json={"voice_session_id": voice_session_id, "handoff_id": handoff_id})
+
+    async def end_call(self, call_id: str, reason: str) -> dict:
+        return await self._request("POST", f"/internal/calls/{call_id}/end", json={"reason": reason})

@@ -1,0 +1,146 @@
+"""Tool implementations for the AI receptionist. Each returns a short string for the LLM; failures become a
+speakable sentence instead of an exception so the conversation can continue."""
+
+from __future__ import annotations
+
+import logging
+from datetime import date
+
+from app.workers.voice_agent.api_client import InternalApi, InternalApiError
+from app.workers.voice_agent.prompts import LANGUAGE_NAMES
+
+logger = logging.getLogger(__name__)
+
+BACKEND_TROUBLE = "The booking system is not reachable right now. Apologise and offer to take a message or call back."
+
+
+def _format_slots(day: str | None, slots: list[dict], limit: int = 6) -> str:
+    if not slots:
+        return f"There are no free appointment slots on {day}." if day else "There are no free appointment slots."
+    weekday = date.fromisoformat(day).strftime("%A") if day else ""
+    items = "; ".join(f"slot_id={s['id']} from {s['start_time']} to {s['end_time']}" for s in slots[:limit])
+    more = f" (and {len(slots) - limit} more)" if len(slots) > limit else ""
+    return f"Free slots on {weekday} {day}: {items}{more}."
+
+
+class ReceptionistTools:
+    def __init__(self, api: InternalApi, call_id: str, business_id: str):
+        self.api = api
+        self.call_id = call_id
+        self.business_id = business_id
+        self.preferred_language: str | None = None
+
+    async def get_available_slots(self, day: str) -> str:
+        try:
+            date.fromisoformat(day)
+        except ValueError:
+            return "The date must be in YYYY-MM-DD format. Ask the caller which day they mean."
+        try:
+            data = await self.api.slots_on(self.call_id, day)
+        except InternalApiError as exc:
+            logger.warning("slots_on failed: %s", exc)
+            return BACKEND_TROUBLE
+        return _format_slots(data["date"], data["slots"])
+
+    async def get_next_available_slots(self) -> str:
+        try:
+            data = await self.api.next_slots(self.call_id)
+        except InternalApiError as exc:
+            logger.warning("next_slots failed: %s", exc)
+            return BACKEND_TROUBLE
+        if not data.get("date"):
+            return "There are currently no free appointment slots at all. Offer to take a message for a callback."
+        return _format_slots(data["date"], data["slots"])
+
+    async def book_appointment(
+        self, slot_id: str, customer_name: str, customer_email: str, customer_phone: str, notes: str = ""
+    ) -> str:
+        try:
+            slot = await self.api.book(
+                self.call_id,
+                slot_id=slot_id,
+                customer_name=customer_name,
+                customer_email=customer_email,
+                customer_phone=customer_phone,
+                notes=notes,
+            )
+        except InternalApiError as exc:
+            if exc.status == 409:
+                alternatives = await self.get_next_available_slots()
+                return f"That slot was just taken or is no longer available. Offer an alternative. {alternatives}"
+            if exc.status == 422:
+                return f"The booking details were rejected ({exc.detail}). Ask the caller to repeat them."
+            if exc.status == 404:
+                return "That slot does not exist. Look up the free slots again."
+            logger.warning("book failed: %s", exc)
+            return BACKEND_TROUBLE
+        weekday = date.fromisoformat(slot["date"]).strftime("%A")
+        return (
+            f"Booked: {weekday} {slot['date']} from {slot['start_time']} to {slot['end_time']} for "
+            f"{customer_name}. Confirm this to the caller."
+        )
+
+    async def save_customer_details(
+        self,
+        name: str | None = None,
+        email: str | None = None,
+        phone: str | None = None,
+        preferred_language: str | None = None,
+        concern: str | None = None,
+    ) -> str:
+        if preferred_language:
+            preferred_language = preferred_language.strip().lower()[:2]
+            if preferred_language not in LANGUAGE_NAMES:
+                preferred_language = None
+            else:
+                self.preferred_language = preferred_language
+        try:
+            result = await self.api.save_customer(
+                self.call_id, name=name, email=email, phone=phone, preferred_language=preferred_language,
+                concern=concern,
+            )
+        except InternalApiError as exc:
+            if exc.status == 422:
+                return f"Some details were invalid ({exc.detail}); ask the caller to repeat them."
+            logger.warning("save_customer failed: %s", exc)
+            return "Noted."  # not worth interrupting the caller for
+        saved = ", ".join(result.get("saved", {}).keys()) or "nothing new"
+        return f"Saved: {saved}."
+
+    async def search_knowledge_base(self, query: str) -> str:
+        try:
+            data = await self.api.search(self.business_id, query)
+        except InternalApiError as exc:
+            logger.warning("search failed: %s", exc)
+            return "The knowledge base is not reachable. Say you will find out and offer a callback."
+        passages = data.get("passages", [])
+        if not passages:
+            return "Nothing relevant was found in the business documents. Do not guess; offer a callback or a colleague."
+        snippets = "\n".join(f"[{i + 1}] {p['content'].split(chr(10), 1)[-1][:700]}" for i, p in enumerate(passages))
+        return f"Relevant passages from the business documents (answer only from these):\n{snippets}"
+
+    async def request_human_handoff(
+        self, reason: str, preferred_language: str | None = None, customer_concern: str | None = None
+    ) -> str:
+        language = (preferred_language or self.preferred_language or "").strip().lower()[:2] or None
+        try:
+            result = await self.api.request_handoff(
+                self.call_id, reason=reason, preferred_language=language, customer_concern=customer_concern
+            )
+        except InternalApiError as exc:
+            logger.warning("request_handoff failed: %s", exc)
+            return "Transferring is not possible right now. Apologise and offer to book a callback appointment."
+        status = result.get("status")
+        language_name = LANGUAGE_NAMES.get(language or "", "the caller's language")
+        if status == "offered":
+            return (
+                f"A {language_name}-speaking receptionist is being connected. Tell the caller to hold for a moment."
+            )
+        if status == "already_in_progress":
+            return "A receptionist is already being connected. Ask the caller to hold."
+        if status == "ended":
+            return "The call has ended."
+        return (
+            f"No {language_name}-speaking receptionist is available right now. Apologise and offer to book a "
+            "callback appointment instead."
+        )

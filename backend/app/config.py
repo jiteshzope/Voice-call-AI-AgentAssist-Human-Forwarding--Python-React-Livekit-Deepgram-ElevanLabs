@@ -157,6 +157,7 @@ class Settings(BaseSettings):
     embedding_dim: int = 1536
     voice_llm_provider: Literal["mock", "openai"] = "openai"
     voice_llm_model: str = "gpt-5-nano"
+    voice_llm_reasoning_effort: Literal["minimal", "low", "medium"] = "low"
     rag_rerank: bool = False
 
     # Realtime / handoff / workers

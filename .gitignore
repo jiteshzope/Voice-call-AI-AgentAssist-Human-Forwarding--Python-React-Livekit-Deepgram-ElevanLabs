@@ -34,3 +34,6 @@ Thumbs.db
 
 # Logs
 *.log
+
+# Cached TTS audio for live voice tests
+backend/tests/live/audio_cache/
