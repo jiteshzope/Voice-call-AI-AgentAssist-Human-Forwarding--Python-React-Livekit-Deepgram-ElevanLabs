@@ -1,0 +1,135 @@
+"""Run the local backend stack as separate OS processes with prefixed, interleaved logs.
+
+    uv run python -m app.scripts.devstack            # development database, real embeddings
+    uv run python -m app.scripts.devstack --e2e      # fresh voiceai_e2e database, everything mocked except LiveKit
+
+Two FastAPI processes always run (ports 8000 and 8001) so cross-process WebSocket routing is exercised locally;
+put the nginx load balancer in front with `docker compose --profile lb up -d nginx` (port 58080).
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import sqlalchemy as sa
+
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+
+E2E_ENV = {
+    "APP_ENV": "development",
+    "DATABASE_URL": "postgresql://voiceai:voiceai@127.0.0.1:55432/voiceai_e2e",
+    "REDIS_URL": "redis://127.0.0.1:56379/14",
+    "LLM_PROVIDER": "mock",
+    "EMBEDDING_PROVIDER": "mock",
+    "VOICE_LLM_PROVIDER": "mock",
+    "S3_KEY_PREFIX": "e2e/",
+}
+
+
+def _has_module(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except ModuleNotFoundError:
+        return False
+
+
+def _python(*args: str) -> list[str]:
+    return [sys.executable, *args]
+
+
+def build_processes(args: argparse.Namespace) -> list[tuple[str, list[str]]]:
+    procs: list[tuple[str, list[str]]] = [
+        ("api-a", _python("-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000")),
+        ("api-b", _python("-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8001")),
+    ]
+    if not args.no_workers:
+        if _has_module("app.workers.dispatcher"):
+            procs.append(("dispatcher", _python("-m", "app.workers.dispatcher")))
+        if _has_module("app.workers.celery_app"):
+            procs.append(
+                (
+                    "ingestion",
+                    _python(
+                        "-m", "celery", "-A", "app.workers.celery_app", "worker", "-Q", "ingestion",
+                        "--pool=solo" if os.name == "nt" else "--concurrency=2", "--loglevel=INFO",
+                    ),
+                )
+            )
+        if args.voice and _has_module("app.workers.voice_agent"):
+            procs.append(("voice", _python("-m", "app.workers.voice_agent", "start")))
+    return procs
+
+
+def reset_database(env: dict[str, str]) -> None:
+    from app.config import to_sync_database_url
+
+    url = to_sync_database_url(env["DATABASE_URL"])
+    assert url.endswith("/voiceai_e2e"), "refusing to reset a non-e2e database"
+    engine = sa.create_engine(url, isolation_level="AUTOCOMMIT")
+    with engine.connect() as conn:
+        conn.execute(sa.text("DROP SCHEMA IF EXISTS public CASCADE"))
+        conn.execute(sa.text("CREATE SCHEMA public"))
+    engine.dispose()
+    subprocess.run(_python("-m", "alembic", "upgrade", "head"), cwd=BACKEND_DIR, env=env, check=True)
+    if _has_module("app.scripts.seed"):
+        subprocess.run(_python("-m", "app.scripts.seed"), cwd=BACKEND_DIR, env=env, check=True)
+    import redis
+
+    redis.Redis.from_url(env["REDIS_URL"]).flushdb()
+
+
+def _pump(name: str, stream) -> None:
+    for line in iter(stream.readline, ""):
+        sys.stdout.write(f"[{name}] {line}")
+        sys.stdout.flush()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--e2e", action="store_true", help="reset + seed the e2e database and mock LLM/embeddings")
+    parser.add_argument("--no-workers", action="store_true", help="only start the two FastAPI processes")
+    parser.add_argument("--voice", action="store_true", help="also start the LiveKit voice worker")
+    args = parser.parse_args()
+
+    env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+    if args.e2e:
+        env.update(E2E_ENV)
+        reset_database(env)
+
+    children: list[subprocess.Popen] = []
+    for name, cmd in build_processes(args):
+        proc = subprocess.Popen(
+            cmd, cwd=BACKEND_DIR, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            encoding="utf-8", errors="replace",
+        )
+        threading.Thread(target=_pump, args=(name, proc.stdout), daemon=True).start()
+        children.append(proc)
+        print(f"[devstack] started {name} (pid {proc.pid})", flush=True)
+
+    try:
+        while all(p.poll() is None for p in children):
+            time.sleep(0.5)
+        print("[devstack] a process exited; stopping the stack", flush=True)
+    except KeyboardInterrupt:
+        print("[devstack] stopping", flush=True)
+    finally:
+        for p in children:
+            if p.poll() is None:
+                p.terminate()
+        for p in children:
+            try:
+                p.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+        sys.exit(1 if any(p.returncode not in (0, None, 1, -15) for p in children) else 0)
+
+
+if __name__ == "__main__":
+    main()
