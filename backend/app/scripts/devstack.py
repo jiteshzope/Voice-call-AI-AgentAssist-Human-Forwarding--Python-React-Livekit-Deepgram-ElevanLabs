@@ -29,7 +29,7 @@ E2E_ENV = {
     "LLM_PROVIDER": "mock",
     "EMBEDDING_PROVIDER": "mock",
     "VOICE_LLM_PROVIDER": "mock",
-    "S3_KEY_PREFIX": "e2e/",
+    "S3_KEY_PREFIX": "documents/e2e/",
 }
 
 

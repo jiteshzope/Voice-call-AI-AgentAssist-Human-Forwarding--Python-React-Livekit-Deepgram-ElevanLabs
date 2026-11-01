@@ -7,6 +7,7 @@ from app.models.identity import (
     User,
     UserRole,
 )
+from app.models.knowledge import Document, DocumentStatus, DocumentVersion, OutboxEvent, OutboxStatus
 from app.models.scheduling import AppointmentSlot, BookedBy, Booking, BookingStatus
 
 __all__ = [
@@ -14,6 +15,11 @@ __all__ = [
     "BookedBy",
     "Booking",
     "BookingStatus",
+    "Document",
+    "DocumentStatus",
+    "DocumentVersion",
+    "OutboxEvent",
+    "OutboxStatus",
     "Base",
     "Business",
     "BusinessPhoneNumber",

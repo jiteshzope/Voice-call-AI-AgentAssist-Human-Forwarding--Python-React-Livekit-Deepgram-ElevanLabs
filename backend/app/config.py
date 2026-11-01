@@ -132,7 +132,7 @@ class Settings(BaseSettings):
     aws_region: str = "eu-central-1"
     s3_bucket_name: str | None = None
     s3_endpoint_url: str | None = None
-    s3_key_prefix: str = ""
+    s3_key_prefix: str = "documents/"  # the IAM policy grants access to documents/* only
     max_upload_mb: int = 10
 
     # LiveKit / speech

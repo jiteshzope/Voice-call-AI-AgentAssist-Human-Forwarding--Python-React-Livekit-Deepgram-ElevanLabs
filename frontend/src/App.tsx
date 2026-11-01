@@ -5,6 +5,7 @@ import { Layout } from "./components/Layout";
 import { RoleShell } from "./components/RoleShell";
 import { AdminDashboard } from "./pages/admin/AdminDashboard";
 import { AppointmentsPage } from "./pages/business/AppointmentsPage";
+import { DocumentsPage } from "./pages/business/DocumentsPage";
 import { SettingsPage } from "./pages/business/SettingsPage";
 import { HomePage } from "./pages/HomePage";
 import { LoginPage } from "./pages/LoginPage";
@@ -19,6 +20,7 @@ function BusinessArea() {
       <RoleShell
         links={[
           { to: "/business", label: "Appointments", end: true },
+          { to: "/business/documents", label: "Knowledge base" },
           { to: "/business/settings", label: "Settings" },
         ]}
       >
@@ -61,6 +63,7 @@ export function AppRoutes() {
         />
         <Route path="business" element={<BusinessArea />}>
           <Route index element={<AppointmentsPage />} />
+          <Route path="documents" element={<DocumentsPage />} />
           <Route path="settings" element={<SettingsPage />} />
         </Route>
         <Route path="receptionist" element={<ReceptionistArea />}>
