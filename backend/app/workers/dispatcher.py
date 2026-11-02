@@ -101,8 +101,7 @@ def dispatch_once(engine: sa.Engine, enqueue: Enqueue, publish: Publish, batch_s
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    settings = get_settings()
-    settings.assert_production_ready()
+    settings = get_settings()  # needs only DATABASE_URL and REDIS_URL: no secrets to check
     engine = create_sync_engine_for(settings)
     redis_client = redis.Redis.from_url(settings.redis_url, decode_responses=True)
 

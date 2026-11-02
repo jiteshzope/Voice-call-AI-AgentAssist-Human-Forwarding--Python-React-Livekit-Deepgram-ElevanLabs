@@ -33,7 +33,7 @@ from livekit.agents.voice import room_io
 from livekit.plugins import deepgram, elevenlabs, openai, silero
 from redis.asyncio import Redis
 
-from app.config import Settings, get_settings
+from app.config import VOICE_NEEDS, Settings, get_settings
 from app.services.livekit_service import customer_identity
 from app.workers.voice_agent.api_client import InternalApi, InternalApiError
 from app.workers.voice_agent.control import ControlCallbacks, run_call_control
@@ -339,7 +339,7 @@ async def entrypoint(ctx: JobContext) -> None:
 
 def build_server(settings: Settings | None = None) -> AgentServer:
     settings = settings or get_settings()
-    settings.assert_production_ready()
+    settings.assert_production_ready(VOICE_NEEDS)
     server = AgentServer(
         ws_url=settings.livekit_url,
         api_key=settings.secret("livekit_api_key"),

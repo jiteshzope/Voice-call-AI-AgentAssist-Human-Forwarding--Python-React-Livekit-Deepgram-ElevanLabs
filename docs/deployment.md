@@ -1,120 +1,179 @@
-# Deployment guide — Neon (Postgres + pgvector), Railway (backend), Vercel (frontend)
+# Deployment guide: Railway (backend) and Vercel (frontend) from their dashboards
 
 ```
-Vercel (React SPA)  ──HTTPS/WSS──►  Railway: api (FastAPI, N replicas × WEB_CONCURRENCY workers)
-                                         │  Redis (Railway plugin): presence, pub/sub, Celery broker
-                                         ├─ voice      (LiveKit Agents worker → LiveKit Cloud)
-                                         ├─ ingestion  (Celery worker)
-                                         └─ dispatcher (outbox → Celery)
+Vercel (React SPA)  ──HTTPS/WSS──►  Railway  api         FastAPI (public domain, 2 uvicorn workers)
+                                             voice       LiveKit Agents worker → LiveKit Cloud
+                                             ingestion   Celery worker (documents → S3 → embeddings)
+                                             dispatcher  outbox → Celery
+                                             Redis       presence, pub/sub, Celery broker
                                     Neon Postgres + pgvector · AWS S3 · LiveKit Cloud · Deepgram · ElevenLabs · OpenAI
 ```
 
-All four backend services use the same Docker image (`backend/Dockerfile`); only the start command differs.
-Configuration is environment variables only — `secrets.txt` is a local-development convenience and is never copied
-into the image.
+All four backend services are built from the same `backend/Dockerfile`; only the start command differs. Everything
+is configured in the dashboards. (Railway's `railway.json` config-as-code is deprecated, so the repository has none.)
+Configuration is environment variables only: `secrets.txt` never goes into the image or the repository.
 
-## 1. Neon
-1. Create a project (choose the region closest to your Railway region, e.g. AWS eu-central-1).
-2. In the SQL editor run once:
-   ```sql
-   CREATE EXTENSION IF NOT EXISTS vector;
-   CREATE EXTENSION IF NOT EXISTS btree_gist;
+Neon is already prepared (extensions, migrations, demo data) with `app.scripts.neon_setup`; see the appendix for
+a new database.
+
+## 0. Prepare on your machine (once)
+
+1. **Push the repository to GitHub.** A private repository is recommended. `secrets.txt` and `.deploy/` are
+   gitignored. With the GitHub CLI, from the repository root:
    ```
-   (The first migration also runs these; doing it up front avoids permission surprises.)
-3. Copy the **pooled** connection string (host contains `-pooler`), e.g.
-   `postgresql://user:pass@ep-xyz-pooler.eu-central-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require`.
-   Use it as `DATABASE_URL` and set `DB_POOLER_MODE=transaction` (disables asyncpg statement caching and psycopg
-   server-side prepared statements, which PgBouncer's transaction mode cannot support). With a direct (non-pooled)
-   URL use `DB_POOLER_MODE=session`.
-4. One-command preparation from your machine: put the pooled URL in `secrets.txt` as
-   `POSTGRESS_DB_CONNECTION_STRING= …` (or set `NEON_DATABASE_URL`) and run
-   `uv run python -m app.scripts.neon_setup [--seed]` in `backend/`. It checks the extensions are available, runs the
-   migrations over the **direct** endpoint (the `-pooler` host swapped for the direct one), optionally seeds the demo
-   data, verifies the HNSW/full-text indexes and tests the pooled connection with both drivers. Railway's pre-deploy
-   `python -m app.scripts.release` then only applies future migrations.
+   gh repo create voice-ai-receptionist --private --source . --push
+   ```
+2. **Choose the Vercel project name** now, e.g. `voiceai-receptionist`. The frontend will be served at
+   `https://<name>.vercel.app` (if Vercel says the name is taken, pick another and use that everywhere below).
+3. **Generate the variable blocks** (filled from `secrets.txt`; JWT and internal tokens are generated once):
+   ```
+   cd backend
+   uv run python -m app.scripts.deploy_env --vercel-url https://<name>.vercel.app
+   ```
+   This writes `.deploy/railway-api.env`, `railway-voice.env`, `railway-ingestion.env`, `railway-dispatcher.env`
+   and `vercel.env` at the repository root. You paste each file into the matching dashboard below.
 
-## 2. AWS S3
-- Bucket in your region; keep "Block all public access" ON (downloads use short-lived presigned URLs).
-- IAM user policy for prefix `documents/*` must allow **`s3:PutObject`, `s3:GetObject` and `s3:DeleteObject`**
-  (DeleteObject is used to remove an uploaded file if the database write fails; it is currently missing on the
-  development user — see docs/verification/F05.md).
-- `S3_KEY_PREFIX=documents/` (default) keeps keys inside that prefix.
+## 1. Railway
 
-## 3. Railway
-1. New project → **Add Redis** (plugin). Note its `REDIS_URL`.
-2. Create four services from this GitHub repository, each with **Root Directory = `/backend`** and
-   **Config-as-code path** set to:
+### 1.1 Project and Redis
+1. railway.com → **New Project** → **Empty Project**.
+2. **+ Create** → **Database** → **Redis**. Keep the service name **`Redis`**: the variable blocks reference it
+   as `${{Redis.REDIS_URL}}`.
 
-   | Service | Config file | Notes |
-   |---|---|---|
-   | `api` | `/backend/railway/api.json` | Public domain; pre-deploy runs `python -m app.scripts.release` (migrations) |
-   | `voice` | `/backend/railway/voice.json` | No public port; scale replicas for concurrent calls |
-   | `ingestion` | `/backend/railway/ingestion.json` | No public port |
-   | `dispatcher` | `/backend/railway/dispatcher.json` | No public port; 1 replica is enough (more are safe) |
+### 1.2 The four backend services
+Create four services from the same GitHub repository: **+ Create** → **GitHub Repo** → select the repository.
+Rename each service (click its name) to **exactly** `api`, `voice`, `ingestion` and `dispatcher`. The voice
+block reaches the API at `${{api.RAILWAY_PRIVATE_DOMAIN}}`, so the name `api` matters.
 
-3. Set shared variables (Railway "Shared Variables", referenced by every service) and the per-service ones below.
-4. Deploy `api` first (its pre-deploy step migrates the database), then the workers.
-5. Optional demo data: set `SEED_DEMO_DATA=true` on `api` for one deploy (idempotent), then remove it.
-6. Memory measured with the image running locally (idle): `api` ~270 MB (2 workers), `dispatcher` ~70 MB,
-   `ingestion` ~150 MB (concurrency 2), `voice` ~640 MB with 2 prewarmed processes. Give `voice` at least 1 GB
-   per replica (each active call adds its own process). The image is ~1.2 GB uncompressed.
-7. The first call after a `voice` deploy may log `eot prediction timed out` once (cold turn detector); the turn is
-   still committed, and later calls are unaffected.
+Railway starts a first deployment immediately; it fails until the settings and variables below are in. That is expected.
 
-### Environment variables
+For **every** service, open it → **Settings**:
 
-| Variable | api | voice | ingestion | dispatcher | Example / notes |
-|---|:-:|:-:|:-:|:-:|---|
-| `APP_ENV` | ✓ | ✓ | ✓ | ✓ | `production` (default in the image) — enables the startup safety checks |
-| `DATABASE_URL` | ✓ | | ✓ | ✓ | Neon pooled URL (see above) |
-| `DB_POOLER_MODE` | ✓ | | ✓ | ✓ | `transaction` with the Neon pooler |
-| `REDIS_URL` | ✓ | ✓ | ✓ | ✓ | `${{Redis.REDIS_URL}}` |
-| `JWT_SECRET` | ✓ | | | | ≥ 32 random chars (`openssl rand -hex 32`) — startup fails otherwise |
-| `INTERNAL_API_TOKEN` | ✓ | ✓ | | | ≥ 24 random chars, same value on api and voice |
-| `INTERNAL_API_BASE_URL` | | ✓ | | | `http://api.railway.internal:${{api.PORT}}` (private network) or the public URL |
-| `CORS_ORIGINS` | ✓ | | | | `https://your-app.vercel.app` (comma-separated, never `*`) |
-| `WEB_CONCURRENCY` | ✓ | | | | `2` (uvicorn workers per replica; cross-process routing is handled via Redis) |
-| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | ✓ | | ✓ | | IAM user above |
-| `AWS_REGION` / `S3_BUCKET_NAME` | ✓ | | ✓ | | e.g. `ap-south-1` / `aws-s3-voice-ai-project-docs-bucket` |
-| `S3_KEY_PREFIX` | ✓ | | ✓ | | `documents/` |
-| `MAX_UPLOAD_MB` | ✓ | | | | `10` |
-| `LIVEKIT_URL` / `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET` | ✓ | ✓ | | | LiveKit Cloud project settings |
-| `AGENT_NAME` | ✓ | ✓ | | | `egroup-receptionist` (must match on both) |
-| `DEEPGRAM_API_KEY` | | ✓ | | | |
-| `ELEVEN_API_KEY` / `ELEVEN_VOICE_ID` | | ✓ | | | voice id optional (plugin default) |
-| `OPENAI_API_KEY` | ✓ | ✓ | ✓ | | embeddings (api + ingestion), LLM (voice, api answers) |
-| `LLM_PROVIDER` | ✓ | | | | `openai` (answers/rerank) or `mock` |
-| `EMBEDDING_PROVIDER` | ✓ | | ✓ | | `openai` — must match between api and ingestion |
-| `VOICE_LLM_PROVIDER` / `VOICE_LLM_MODEL` | | ✓ | | | `openai` / `gpt-5-nano` |
-| `VOICE_LLM_REASONING_EFFORT` | | ✓ | | | `low` (see F13 for the latency/accuracy trade-off) |
-| `VOICE_IDLE_PROCESSES` | | ✓ | | | `2` (default) prewarmed call processes per replica; LiveKit's own default is one per visible CPU, which on a large host can exhaust memory. Busy workers spawn more on demand |
-| `HANDOFF_OFFER_TIMEOUT_S` | ✓ | | | | `20` |
-| `SEED_DEMO_DATA` | ✓ | | | | `true` only for a demo deploy |
+| Setting | Value |
+|---|---|
+| Source → **Root Directory** | `/backend` (the build log then says "Using detected Dockerfile") |
+| Build → **Watch Paths** | `/backend/**` (frontend-only commits do not redeploy the backend) |
+| Deploy → **Region** | the same for all, closest to Neon (Neon is in AWS eu-central-1, so EU West / Amsterdam) |
+| Deploy → **Serverless** (app sleeping) | **off**: a sleeping worker misses calls and jobs |
 
-## 4. Vercel
-1. Import the repository, **Root Directory = `frontend`** (framework Vite; `vercel.json` adds the SPA rewrite and
-   security headers).
-2. Environment variables (Production):
-   - `VITE_API_BASE_URL=https://<api-domain>`
-   - `VITE_WS_BASE_URL=wss://<api-domain>`
-   - `VITE_DEMO_PREFILL=false` (demo credentials live only in `.env.development`, which production builds never load)
-3. Add the Vercel domain to the API's `CORS_ORIGINS` and redeploy `api`.
+Then per service:
 
-## 5. Smoke test after deploying
-1. `GET https://<api-domain>/api/health` → `{"status":"ok","database":"ok","redis":"ok"}` (call it a few times: the
-   `process_id` changes between workers/replicas).
-2. Open the Vercel URL → the call simulator lists the seeded lines (if demo data was seeded).
-3. Admin login → create a receptionist; Business login → upload a small `.md` file → status turns **Ready** without
-   reload (dispatcher + ingestion + WebSocket relay working).
+| Service | Deploy → Custom Start Command | Other settings | Variables (Raw Editor) |
+|---|---|---|---|
+| `api` | *(leave empty: the Dockerfile's command listens on `$PORT`)* | Deploy → **Pre-deploy Command** `python -m app.scripts.release` · Deploy → **Healthcheck Path** `/api/health` · Networking → **Generate Domain**, port **8000** | `.deploy/railway-api.env` |
+| `voice` | `python -m app.workers.voice_agent start` | no domain · give it at least **1 GB** memory if your plan has limits (≈640 MB idle; each call adds a process) | `.deploy/railway-voice.env` |
+| `ingestion` | `celery -A app.workers.celery_app worker -Q ingestion --concurrency 2 --loglevel INFO` | no domain | `.deploy/railway-ingestion.env` |
+| `dispatcher` | `python -m app.workers.dispatcher` | no domain · 1 replica is enough | `.deploy/railway-dispatcher.env` |
+
+To paste variables: service → **Variables** → **Raw Editor** → paste the whole file → **Update Variables**.
+Railway collects changes as staged changes; click **Deploy** (top of the canvas) to apply them.
+
+### 1.3 Deploy and check
+1. Deploy `api` first. Its pre-deploy step runs `alembic upgrade head`; this does nothing on the prepared Neon
+   database, but it applies future migrations automatically. Then deploy `dispatcher`, `ingestion` and `voice`.
+2. Check:
+   - `https://<api-domain>/api/health` → `{"status":"ok","database":"ok","redis":"ok",…}`
+   - `voice` logs show `registered worker` with `agent_name: egroup-receptionist-prod`
+   - `ingestion` logs show `celery@… ready.`; `dispatcher` logs show `Outbox dispatcher started`
+3. Copy the api's public URL and regenerate the frontend block with it (the tokens stay the same):
+   ```
+   uv run python -m app.scripts.deploy_env --vercel-url https://<name>.vercel.app --api-url https://<api-domain>
+   ```
+
+## 2. Vercel
+1. vercel.com → **Add New…** → **Project** → import the same GitHub repository.
+2. **Project Name**: the name chosen in step 0.2.
+3. **Root Directory**: **Edit** → `frontend`. The Framework Preset becomes **Vite**; leave the build settings as they
+   are (`frontend/vercel.json` sets `npm run build` → `dist`, the SPA rewrite and security headers). Node.js 22
+   comes from `package.json` (`engines.node`).
+4. **Environment Variables**: paste the contents of `.deploy/vercel.env` (Vercel splits a pasted `.env` block
+   into the three variables): `VITE_API_BASE_URL`, `VITE_WS_BASE_URL`, `VITE_DEMO_PREFILL=false`.
+5. **Deploy**. When it finishes, open the production URL.
+6. If the production URL is not exactly `https://<name>.vercel.app`, set the api's `CORS_ORIGINS` on Railway to the
+   real origin (no trailing slash) and deploy the api again.
+
+`VITE_*` values are baked in at build time. After changing them in Vercel, redeploy (Deployments → ⋯ →
+**Redeploy**). Preview deployments get other URLs that the API's CORS does not allow, so test against production.
+
+## 3. Smoke test
+1. `GET https://<api-domain>/api/health` a few times: `process_id` changes between the two workers.
+2. Open the Vercel URL: the call simulator lists the seeded lines.
+3. Admin login → create a receptionist. Business login → upload a small `.md` file → status turns **Ready**
+   without a reload (dispatcher + ingestion + WebSocket relay working).
 4. Receptionist login in a second browser → indicator **Online**.
-5. Simulator → "Talk to us on live call" → hear the German greeting (voice worker connected to LiveKit) → say "I'd
-   like to talk to a person, I speak English" → the receptionist is rung → accept → talk.
-6. Check Railway logs of `voice` for `registered worker agent_name=egroup-receptionist`.
+5. Simulator → **Talk to us on live call** → German greeting → say "I'd like to talk to a person, I speak
+   English" → the receptionist is rung → accept → talk.
 
-## Production notes
-- Rate limiting and logging use the client IP; uvicorn runs with `--proxy-headers --forwarded-allow-ips='*'` behind
-  Railway's proxy.
-- JWTs are kept in `sessionStorage` (cross-site Vercel ↔ Railway makes httpOnly cookies brittle); keep the token
-  lifetime short (`ACCESS_TOKEN_TTL_MIN`, default 480) and consider a shared parent domain + cookies later.
-- Latency: put `voice` in the region closest to OpenAI/ElevenLabs/LiveKit edge you use (EU/US) — the F13 run from
-  India measured a 3.8–4.4 s median speech-end → reply time.
+## 4. Before sharing the URL
+- **Replace the demo passwords.** Neon contains the seeded accounts, and their passwords are in the repository
+  (`frontend/.env.development`). From `backend/`, for each account you keep:
+  ```
+  uv run python -m app.scripts.set_password admin@egroup.demo --neon
+  ```
+  It prompts for the new password (≥ 8 characters with a letter and a digit) and signs that user out everywhere.
+  Accounts: `admin@egroup.demo`, `owner@mueller-haustechnik.demo`, `anna.schmidt@egroup.demo`,
+  `ravi.kumar@egroup.demo`, `lukas.weber@egroup.demo`, `sofia.garcia@egroup.demo`. Receptionists can also change
+  their own password in the app.
+- **S3**: the IAM user still needs `s3:DeleteObject` on `documents/*` (used to remove an uploaded file when
+  the database write fails). Production files go under `documents/prod/`.
+- **Local development and production share the LiveKit project.** Production uses the agent name
+  `egroup-receptionist-prod`, so a voice worker running on your laptop (`egroup-receptionist`) never picks up a
+  production call, and the other way round.
+
+## Variables reference
+`app.scripts.deploy_env` generates these; the table shows which service gets what. Each service gets only what it
+uses. Only the api checks `JWT_SECRET` and `CORS_ORIGINS`; the voice worker checks `INTERNAL_API_TOKEN`.
+
+| Variable | api | voice | ingestion | dispatcher | Value |
+|---|:-:|:-:|:-:|:-:|---|
+| `DATABASE_URL` | ✓ | | ✓ | ✓ | Neon **pooled** URL (`-pooler` host) |
+| `DB_POOLER_MODE` | ✓ | | ✓ | ✓ | `transaction` (required with the Neon pooler) |
+| `REDIS_URL` | ✓ | ✓ | ✓ | ✓ | `${{Redis.REDIS_URL}}` |
+| `PORT` | ✓ | | | | `8000` (same as the domain's target port) |
+| `WEB_CONCURRENCY` | ✓ | | | | `2` uvicorn workers |
+| `JWT_SECRET` | ✓ | | | | generated, 64 hex characters |
+| `INTERNAL_API_TOKEN` | ✓ | ✓ | | | generated, same value on both |
+| `INTERNAL_API_BASE_URL` | | ✓ | | | `http://${{api.RAILWAY_PRIVATE_DOMAIN}}:8000` (private network) |
+| `CORS_ORIGINS` | ✓ | | | | `https://<name>.vercel.app` (comma-separated list, never `*`) |
+| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_REGION` / `S3_BUCKET_NAME` | ✓ | | ✓ | | from `secrets.txt` |
+| `S3_KEY_PREFIX` | ✓ | | ✓ | | `documents/prod/` |
+| `LIVEKIT_URL` / `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET` | ✓ | ✓ | | | from `secrets.txt` |
+| `AGENT_NAME` | ✓ | ✓ | | | `egroup-receptionist-prod` (must match on both) |
+| `OPENAI_API_KEY` | ✓ | ✓ | ✓ | | embeddings (api, ingestion), voice LLM |
+| `EMBEDDING_PROVIDER` | ✓ | | ✓ | | `openai` (must match between api and ingestion) |
+| `LLM_PROVIDER` | ✓ | | | | `openai` (cited answers / rerank) |
+| `DEEPGRAM_API_KEY` / `ELEVEN_API_KEY` | | ✓ | | | from `secrets.txt` (`ELEVEN_VOICE_ID` optional) |
+| `VOICE_LLM_PROVIDER` / `VOICE_LLM_MODEL` / `VOICE_LLM_REASONING_EFFORT` | | ✓ | | | `openai` / `gpt-5-nano` / `low` |
+| `VOICE_IDLE_PROCESSES` | | ✓ | | | `2` prewarmed call processes (more spawn on demand) |
+
+`APP_ENV=production` is the image default. Optional: `HANDOFF_OFFER_TIMEOUT_S` (20), `MAX_UPLOAD_MB` (10),
+`ACCESS_TOKEN_TTL_MIN` (480).
+
+## Troubleshooting
+| Symptom | Cause / fix |
+|---|---|
+| api crashes with "Refusing to start with insecure production settings" | `JWT_SECRET`, `INTERNAL_API_TOKEN` or `CORS_ORIGINS` missing or unsafe on that service |
+| api deploy fails the healthcheck | `PORT=8000` missing, or the domain's target port is not 8000 |
+| Browser console shows CORS errors | `CORS_ORIGINS` must equal the Vercel origin exactly (scheme, no trailing slash) |
+| Pages load, but realtime status never updates | `VITE_WS_BASE_URL` must be `wss://<api-domain>`; redeploy Vercel after changing it |
+| Upload stays at "uploaded" | `dispatcher` or `ingestion` is not running, or the services use different Redis instances |
+| Live call connects, but nobody answers | `AGENT_NAME` differs between api and voice, or `voice` has no `registered worker` log line |
+| Agent answers, but bookings/handoff fail | voice → api private call failed: check `INTERNAL_API_BASE_URL`, `INTERNAL_API_TOKEN`, and that the API service is named `api` |
+| First call after a voice deploy logs `eot prediction timed out` once | cold turn detector; the turn is still committed and later calls are unaffected |
+
+## Notes
+- uvicorn listens on `::` (IPv6 and IPv4), so the private network works in both dual-stack and older IPv6-only
+  Railway environments. It runs with `--proxy-headers`, so rate limiting and logs see the real client IP.
+- JWTs live in `sessionStorage` (Vercel ↔ Railway is cross-site, so httpOnly cookies would be brittle). Keep
+  `ACCESS_TOKEN_TTL_MIN` short.
+- Latency: put `voice` close to the LiveKit/OpenAI/ElevenLabs edge you use. The F13 run from India measured a
+  3.8–4.4 s median speech-end → reply.
+- Measured memory (idle): api ≈270 MB, dispatcher ≈70 MB, ingestion ≈150 MB, voice ≈640 MB. The image is ≈1.2 GB.
+
+## Appendix: preparing a new Neon database
+1. Create the Neon project (region close to Railway). Copy the **pooled** connection string (host contains
+   `-pooler`) into `secrets.txt` as `POSTGRESS_DB_CONNECTION_STRING= …`.
+2. From `backend/`: `uv run python -m app.scripts.neon_setup [--seed]`. It checks that `vector` and `btree_gist` are
+   available, runs the migrations over the direct endpoint, optionally seeds the demo data, verifies the indexes and
+   tests the pooled connection with both drivers (prints `NEON READY`).
+3. Re-run `app.scripts.deploy_env` and paste the new `DATABASE_URL` into api, ingestion and dispatcher.

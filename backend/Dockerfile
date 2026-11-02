@@ -1,15 +1,18 @@
-# One image, four processes (choose with the start command):
-#   API         uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers ${WEB_CONCURRENCY:-2} --proxy-headers --forwarded-allow-ips=*
-#   Voice       python -m app.workers.voice_agent start
-#   Ingestion   celery -A app.workers.celery_app worker -Q ingestion --concurrency 2 --loglevel INFO
-#   Dispatcher  python -m app.workers.dispatcher
-#   Release     python -m app.scripts.release        (alembic upgrade head [+ demo seed if SEED_DEMO_DATA=true])
+# One image, four Railway services (Settings → Deploy → Custom Start Command; see docs/deployment.md):
+#   api         (empty: uses CMD below)   Pre-deploy: python -m app.scripts.release   Healthcheck: /api/health
+#   voice       python -m app.workers.voice_agent start
+#   ingestion   celery -A app.workers.celery_app worker -Q ingestion --concurrency 2 --loglevel INFO
+#   dispatcher  python -m app.workers.dispatcher
+# Custom start commands run in exec form (no $VAR expansion); only the api needs $PORT, which CMD handles via sh -c.
 FROM python:3.12-slim
 
+# UV_NO_CACHE: Railway only accepts cache mounts with a service-specific id, so none are used; this also keeps uv's
+# download cache out of the image.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
+    UV_NO_CACHE=1 \
     UV_HTTP_TIMEOUT=300 \
     UV_PROJECT_ENVIRONMENT=/app/.venv
 
@@ -24,7 +27,7 @@ WORKDIR /app
 
 # Dependencies first (cached layer), exactly as locked.
 COPY pyproject.toml uv.lock ./
-RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --no-install-project
+RUN uv sync --frozen --no-dev --no-install-project
 
 COPY alembic.ini ./
 COPY alembic ./alembic
@@ -40,4 +43,6 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PORT=8000
 
 EXPOSE 8000
-CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT} --workers ${WEB_CONCURRENCY:-2} --proxy-headers --forwarded-allow-ips='*'"]
+# "::" listens on IPv6 and IPv4, so the API is reachable over Railway's private network in both dual-stack and
+# older IPv6-only environments.
+CMD ["sh", "-c", "exec uvicorn app.main:app --host :: --port ${PORT} --workers ${WEB_CONCURRENCY:-2} --proxy-headers --forwarded-allow-ips='*'"]

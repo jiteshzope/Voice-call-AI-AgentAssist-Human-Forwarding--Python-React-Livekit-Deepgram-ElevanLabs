@@ -38,3 +38,6 @@ Thumbs.db
 # Cached TTS audio for live voice tests
 backend/tests/live/audio_cache/
 frontend/e2e/.generated/
+
+# Generated deployment variable blocks (contain secrets)
+.deploy/

@@ -41,6 +41,42 @@ def test_api_refuses_to_start(monkeypatch) -> None:
         create_app(Settings(**{**SAFE, "jwt_secret": "dev-insecure-jwt-secret-change-me"}))
 
 
+def test_deploy_env_blocks_give_each_service_what_it_checks_and_uses() -> None:
+    from app.scripts.deploy_env import MISSING, build_blocks
+
+    settings = Settings(
+        _env_file=None, neon_database_url="postgresql://u:p@ep-a-pooler.neon.tech/db?sslmode=require",
+        openai_api_key="sk-x", livekit_url="wss://x.livekit.cloud", livekit_api_key="k", livekit_api_secret="s",
+        deepgram_api_key="d", eleven_api_key="e", aws_access_key_id="a", aws_secret_access_key="b",
+        s3_bucket_name="bucket",
+    )
+    blocks = build_blocks(settings, jwt_secret="j" * 64, internal_token="t" * 48,
+                          vercel_url="https://app.vercel.app/", api_url="https://api-production.up.railway.app")
+    api, voice = blocks["railway-api"], blocks["railway-voice"]
+
+    # Each block passes the production check of the process that loads it.
+    Settings(_env_file=None, app_env="production", **{k.lower(): v for k, v in api.items()}).assert_production_ready()
+    assert voice["INTERNAL_API_TOKEN"] == api["INTERNAL_API_TOKEN"] and "JWT_SECRET" not in voice
+    assert voice["AGENT_NAME"] == api["AGENT_NAME"] != "egroup-receptionist"
+    assert api["CORS_ORIGINS"] == "https://app.vercel.app" and api["DB_POOLER_MODE"] == "transaction"
+    assert voice["INTERNAL_API_BASE_URL"] == "http://${{api.RAILWAY_PRIVATE_DOMAIN}}:8000" and api["PORT"] == "8000"
+    assert set(blocks["railway-dispatcher"]) == {"DATABASE_URL", "DB_POOLER_MODE", "REDIS_URL"}
+    assert blocks["vercel"] == {"VITE_API_BASE_URL": "https://api-production.up.railway.app",
+                                "VITE_WS_BASE_URL": "wss://api-production.up.railway.app", "VITE_DEMO_PREFILL": "false"}
+    assert not [k for block in blocks.values() for k, v in block.items() if v == MISSING]
+
+
+def test_voice_worker_checks_only_the_internal_token() -> None:
+    from app.workers.voice_agent.agent import build_server
+
+    livekit = {"livekit_url": "wss://x.livekit.cloud", "livekit_api_key": "k", "livekit_api_secret": "s"}
+    # No JWT_SECRET / CORS_ORIGINS on the voice service: it never issues tokens or serves browsers.
+    voice = {"app_env": "production", "internal_api_token": "y" * 32, "cors_origins": "*", **livekit}
+    build_server(Settings(**voice))
+    with pytest.raises(RuntimeError, match="INTERNAL_API_TOKEN"):
+        build_server(Settings(**{**voice, "internal_api_token": "dev-internal-token"}))
+
+
 def test_development_defaults_are_allowed() -> None:
     Settings(app_env="development").assert_production_ready()
 

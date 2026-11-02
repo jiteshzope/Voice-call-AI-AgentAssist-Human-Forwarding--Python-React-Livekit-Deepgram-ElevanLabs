@@ -6,6 +6,7 @@ Precedence (highest first): explicit kwargs > environment variables > backend/.e
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
@@ -25,6 +26,10 @@ SECRET_KEY_ALIASES = {
     "ELEVEN_API_KEY_TTS": "ELEVEN_API_KEY",
     "POSTGRESS_DB_CONNECTION_STRING": "NEON_DATABASE_URL",
 }
+
+# Secrets/settings each process must have set safely in production (see Settings.production_problems).
+API_NEEDS = ("jwt_secret", "internal_api_token", "cors_origins")
+VOICE_NEEDS = ("internal_api_token",)  # authenticates the voice worker to the API's /internal endpoints
 
 SUPPORTED_LANGUAGES: dict[str, str] = {
     "de": "German",
@@ -212,23 +217,28 @@ class Settings(BaseSettings):
         value = getattr(self, name)
         return value.get_secret_value() if value is not None else None
 
-    def production_problems(self) -> list[str]:
-        """Configuration that is acceptable for local development but unsafe in production."""
+    def production_problems(self, needs: Iterable[str] = API_NEEDS) -> list[str]:
+        """Configuration that is acceptable for local development but unsafe in production.
+
+        `needs` limits the check to the settings the calling process uses, so workers are not handed secrets
+        (e.g. the JWT signing key) only to pass it.
+        """
         if self.app_env != "production":
             return []
+        needs = set(needs)
         problems = []
         jwt = self.secret("jwt_secret") or ""
-        if jwt in INSECURE_DEFAULTS or len(jwt) < 32:
+        if "jwt_secret" in needs and (jwt in INSECURE_DEFAULTS or len(jwt) < 32):
             problems.append("JWT_SECRET must be set to a random value of at least 32 characters")
         token = self.secret("internal_api_token") or ""
-        if token in INSECURE_DEFAULTS or len(token) < 24:
+        if "internal_api_token" in needs and (token in INSECURE_DEFAULTS or len(token) < 24):
             problems.append("INTERNAL_API_TOKEN must be set to a random value of at least 24 characters")
-        if "*" in self.cors_origin_list or not self.cors_origin_list:
+        if "cors_origins" in needs and ("*" in self.cors_origin_list or not self.cors_origin_list):
             problems.append("CORS_ORIGINS must list the frontend origin(s) explicitly (no '*')")
         return problems
 
-    def assert_production_ready(self) -> None:
-        problems = self.production_problems()
+    def assert_production_ready(self, needs: Iterable[str] = API_NEEDS) -> None:
+        problems = self.production_problems(needs)
         if problems:
             raise RuntimeError("Refusing to start with insecure production settings:\n- " + "\n- ".join(problems))
 
