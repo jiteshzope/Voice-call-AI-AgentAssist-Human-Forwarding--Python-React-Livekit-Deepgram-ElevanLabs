@@ -138,6 +138,19 @@ class CallerBot:
             await asyncio.sleep(0.1)
         raise TimeoutError(f"agent still busy (state={self.agent_state()})")
 
+    async def wait_for_reply(self, seen: int, timeout: float = 45) -> None:
+        """Wait for an agent line beyond the first `seen`, then for it to finish speaking.
+
+        `wait_until_listening` alone can return before the reply starts: the agent stays 'listening' while it
+        decides the caller's turn has ended, which with a real LLM can exceed the settle time.
+        """
+        deadline = time.monotonic() + timeout
+        while len(self.agent_lines()) <= seen:
+            if time.monotonic() > deadline:
+                raise TimeoutError("agent did not reply")
+            await asyncio.sleep(0.1)
+        await self.wait_until_listening(timeout=max(deadline - time.monotonic(), 5))
+
     async def _push(self, pcm: bytes) -> None:
         samples = np.frombuffer(pcm, dtype=np.int16)
         per_frame = TTS_RATE * FRAME_MS // 1000

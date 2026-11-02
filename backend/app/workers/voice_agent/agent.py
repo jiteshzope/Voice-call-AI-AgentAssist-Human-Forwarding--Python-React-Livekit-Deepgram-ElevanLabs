@@ -345,6 +345,7 @@ def build_server(settings: Settings | None = None) -> AgentServer:
         api_key=settings.secret("livekit_api_key"),
         api_secret=settings.secret("livekit_api_secret"),
         setup_fnc=prewarm,
+        num_idle_processes=settings.voice_idle_processes,
     )
     server.rtc_session(entrypoint, agent_name=settings.agent_name)
     return server

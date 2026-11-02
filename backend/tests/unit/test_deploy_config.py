@@ -93,3 +93,12 @@ def test_neon_direct_endpoint_is_derived_from_the_pooled_one() -> None:
     pooled = "postgresql://u:p@ep-jolly-moon-123-pooler.c-8.eu-central-1.aws.neon.tech/neondb?sslmode=require"
     assert direct_url(pooled) == "postgresql://u:p@ep-jolly-moon-123.c-8.eu-central-1.aws.neon.tech/neondb?sslmode=require"
     assert direct_url("postgresql://u:p@db.example.com/x") == "postgresql://u:p@db.example.com/x"
+
+
+def test_voice_worker_prewarm_pool_is_bounded() -> None:
+    """LiveKit's production default (one idle process per visible CPU) can exhaust memory on a large host."""
+    from app.workers.voice_agent.agent import build_server
+
+    base = {**SAFE, "livekit_url": "wss://x.livekit.cloud", "livekit_api_key": "k", "livekit_api_secret": "s"}
+    assert build_server(Settings(**base))._num_idle_processes == 2
+    assert build_server(Settings(**base, voice_idle_processes=5))._num_idle_processes == 5

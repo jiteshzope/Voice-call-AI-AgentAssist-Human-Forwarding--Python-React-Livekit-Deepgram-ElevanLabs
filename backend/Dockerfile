@@ -30,7 +30,9 @@ COPY alembic.ini ./
 COPY alembic ./alembic
 COPY app ./app
 
-RUN useradd --create-home --uid 10001 appuser && chown -R appuser /app
+# Code and venv stay root-owned (read-only for the app); a recursive chown would duplicate the whole venv in a layer.
+# Runtime caches (e.g. model downloads) go to the user's home directory.
+RUN useradd --create-home --uid 10001 appuser
 USER appuser
 
 ENV PATH="/app/.venv/bin:$PATH" \

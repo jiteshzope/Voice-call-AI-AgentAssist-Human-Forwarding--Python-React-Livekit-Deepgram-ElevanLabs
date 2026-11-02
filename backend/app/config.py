@@ -163,6 +163,9 @@ class Settings(BaseSettings):
     voice_llm_provider: Literal["mock", "openai"] = "openai"
     voice_llm_model: str = "gpt-5-nano"
     voice_llm_reasoning_effort: Literal["minimal", "low", "medium"] = "low"
+    # Prewarmed call processes per voice worker (~55 MB each when idle); LiveKit's production default is one per
+    # visible CPU, which on a large shared host can exhaust a container's memory. More are spawned on demand.
+    voice_idle_processes: int = 2
     rag_rerank: bool = False
 
     # Realtime / handoff / workers

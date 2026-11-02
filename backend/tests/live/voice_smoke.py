@@ -42,9 +42,9 @@ async def main(api: str, db_url: str) -> int:
         print("agent joined:", bot.agent().identity)
         await bot.wait_until_listening()  # greeting played
         print("greeting:", bot.agent_lines())
+        seen = len(bot.agent_lines())
         await bot.say("Hello, I would like to book an appointment please.")
-        await bot.wait_until_listening()
-        await asyncio.sleep(2)
+        await bot.wait_for_reply(seen)
         print("caller (Deepgram):", bot.caller_lines())
         print("agent (spoken via ElevenLabs):", bot.agent_lines())
         print("latency speech-end -> agent speaking:", [round(x, 2) for x in bot.first_agent_audio_latencies])
@@ -54,8 +54,8 @@ async def main(api: str, db_url: str) -> int:
     rows = transcript_rows(bot.call_id, db_url)
     for row in rows:
         print("  db:", row)
-    speakers = {r[1] for r in rows}
-    ok = {"customer", "agent"} <= speakers and any("appointment" in r[2].lower() for r in rows if r[1] == "customer")
+    agent_rows = [r for r in rows if r[1] == "agent"]
+    ok = len(agent_rows) >= 2 and any("appointment" in r[2].lower() for r in rows if r[1] == "customer")  # greeting + reply
     print("RESULT:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 

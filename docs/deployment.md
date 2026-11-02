@@ -55,6 +55,11 @@ into the image.
 3. Set shared variables (Railway "Shared Variables", referenced by every service) and the per-service ones below.
 4. Deploy `api` first (its pre-deploy step migrates the database), then the workers.
 5. Optional demo data: set `SEED_DEMO_DATA=true` on `api` for one deploy (idempotent), then remove it.
+6. Memory measured with the image running locally (idle): `api` ~270 MB (2 workers), `dispatcher` ~70 MB,
+   `ingestion` ~150 MB (concurrency 2), `voice` ~640 MB with 2 prewarmed processes. Give `voice` at least 1 GB
+   per replica (each active call adds its own process). The image is ~1.2 GB uncompressed.
+7. The first call after a `voice` deploy may log `eot prediction timed out` once (cold turn detector); the turn is
+   still committed, and later calls are unaffected.
 
 ### Environment variables
 
@@ -82,6 +87,7 @@ into the image.
 | `EMBEDDING_PROVIDER` | ✓ | | ✓ | | `openai` — must match between api and ingestion |
 | `VOICE_LLM_PROVIDER` / `VOICE_LLM_MODEL` | | ✓ | | | `openai` / `gpt-5-nano` |
 | `VOICE_LLM_REASONING_EFFORT` | | ✓ | | | `low` (see F13 for the latency/accuracy trade-off) |
+| `VOICE_IDLE_PROCESSES` | | ✓ | | | `2` (default) prewarmed call processes per replica; LiveKit's own default is one per visible CPU, which on a large host can exhaust memory. Busy workers spawn more on demand |
 | `HANDOFF_OFFER_TIMEOUT_S` | ✓ | | | | `20` |
 | `SEED_DEMO_DATA` | ✓ | | | | `true` only for a demo deploy |
 
