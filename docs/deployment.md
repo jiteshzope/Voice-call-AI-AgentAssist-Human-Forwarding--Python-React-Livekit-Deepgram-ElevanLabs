@@ -60,13 +60,19 @@ Then per service:
 
 | Service | Deploy → Custom Start Command | Other settings | Variables (Raw Editor) |
 |---|---|---|---|
-| `api` | *(leave empty: the Dockerfile's command listens on `$PORT`)* | Deploy → **Pre-deploy Command** `python -m app.scripts.release` · Deploy → **Healthcheck Path** `/api/health` · Networking → **Generate Domain**, port **8000** | `.deploy/railway-api.env` |
+| `api` | *(leave empty: the Dockerfile's command listens on `$PORT`)* | Deploy → **Pre-deploy Command** `python -m app.scripts.release` · Deploy → **Healthcheck Path** `/api/health` · Networking → **Generate Domain** (see the note below the table) | `.deploy/railway-api.env` |
 | `voice` | `python -m app.workers.voice_agent start` | no domain · give it at least **1 GB** memory if your plan has limits (≈640 MB idle; each call adds a process) | `.deploy/railway-voice.env` |
 | `ingestion` | `celery -A app.workers.celery_app worker -Q ingestion --concurrency 2 --loglevel INFO` | no domain | `.deploy/railway-ingestion.env` |
 | `dispatcher` | `python -m app.workers.dispatcher` | no domain · 1 replica is enough | `.deploy/railway-dispatcher.env` |
 
 To paste variables: service → **Variables** → **Raw Editor** → paste the whole file → **Update Variables**.
 Railway collects changes as staged changes; click **Deploy** (top of the canvas) to apply them.
+
+**The api domain and its port.** Railway asks for a port only when it cannot detect one. Normally it reads the port
+the running app listens on (8000, from `PORT=8000`) and sets it without asking, so a missing port box is expected.
+Afterwards, check the domain under Settings → Networking → Public Networking: it should show port **8000**. If it
+shows another port or none (for example, because the domain was generated before the first successful deploy),
+click the edit (pencil) icon next to the domain and enter `8000`.
 
 ### 1.3 Deploy and check
 1. Deploy `api` first. Its pre-deploy step runs `alembic upgrade head`; this does nothing on the prepared Neon
@@ -153,7 +159,8 @@ uses. Only the api checks `JWT_SECRET` and `CORS_ORIGINS`; the voice worker chec
 | Symptom | Cause / fix |
 |---|---|
 | api crashes with "Refusing to start with insecure production settings" | `JWT_SECRET`, `INTERNAL_API_TOKEN` or `CORS_ORIGINS` missing or unsafe on that service |
-| api deploy fails the healthcheck | `PORT=8000` missing, or the domain's target port is not 8000 |
+| api deploy fails the healthcheck | `PORT=8000` missing from the api's variables (the healthcheck uses `PORT`) |
+| api is Active, but its URL shows "Application failed to respond" (502) | The domain's target port is not 8000: edit it with the pencil icon next to the domain |
 | Browser console shows CORS errors | `CORS_ORIGINS` must equal the Vercel origin exactly (scheme, no trailing slash) |
 | Pages load, but realtime status never updates | `VITE_WS_BASE_URL` must be `wss://<api-domain>`; redeploy Vercel after changing it |
 | Upload stays at "uploaded" | `dispatcher` or `ingestion` is not running, or the services use different Redis instances |
