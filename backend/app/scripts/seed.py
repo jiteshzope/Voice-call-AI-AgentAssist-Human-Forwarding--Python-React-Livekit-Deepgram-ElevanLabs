@@ -14,6 +14,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
+from app.db import create_sync_engine_for
 from app.models.identity import (
     Business,
     BusinessPhoneNumber,
@@ -165,7 +166,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Seed demo data")
     parser.add_argument("--with-slots", action="store_true", help="also create demo appointment slots")
     args = parser.parse_args()
-    engine = sa.create_engine(get_settings().sync_database_url)
+    engine = create_sync_engine_for(get_settings())
     with Session(engine) as session, session.begin():
         created = seed(session)
         if args.with_slots:

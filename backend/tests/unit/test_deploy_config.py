@@ -72,3 +72,24 @@ def test_transaction_pooler_disables_prepared_statement_caches(monkeypatch) -> N
 
     db.create_engine_for(Settings(database_url="postgresql://u:p@db/x", db_pooler_mode="session"))
     assert captured["kwargs"]["connect_args"] == {}
+
+
+def test_sync_engines_disable_prepared_statements_behind_transaction_pooler(monkeypatch) -> None:
+    captured = []
+    monkeypatch.setattr(db.sa, "create_engine", lambda url, **kwargs: captured.append((url, kwargs)))
+    db.create_sync_engine_for(
+        Settings(database_url="postgresql://u:p@ep-x-pooler.neon.tech/db?sslmode=require", db_pooler_mode="transaction")
+    )
+    db.create_sync_engine_for(Settings(database_url="postgresql://u:p@db/x", db_pooler_mode="session"))
+    (pooled_url, pooled_kwargs), (_, direct_kwargs) = captured
+    assert pooled_url == "postgresql+psycopg://u:p@ep-x-pooler.neon.tech/db?sslmode=require"
+    assert pooled_kwargs["connect_args"] == {"prepare_threshold": None}
+    assert direct_kwargs["connect_args"] == {}
+
+
+def test_neon_direct_endpoint_is_derived_from_the_pooled_one() -> None:
+    from app.scripts.neon_setup import direct_url
+
+    pooled = "postgresql://u:p@ep-jolly-moon-123-pooler.c-8.eu-central-1.aws.neon.tech/neondb?sslmode=require"
+    assert direct_url(pooled) == "postgresql://u:p@ep-jolly-moon-123.c-8.eu-central-1.aws.neon.tech/neondb?sslmode=require"
+    assert direct_url("postgresql://u:p@db.example.com/x") == "postgresql://u:p@db.example.com/x"

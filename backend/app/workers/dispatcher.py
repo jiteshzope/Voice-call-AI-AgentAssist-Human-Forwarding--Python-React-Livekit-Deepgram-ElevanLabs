@@ -18,6 +18,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
+from app.db import create_sync_engine_for
 from app.models.knowledge import Document, DocumentStatus, DocumentVersion, OutboxEvent, OutboxStatus
 from app.realtime.channels import publish_business_event_sync
 from app.services.documents import INGEST_EVENT
@@ -102,7 +103,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     settings = get_settings()
     settings.assert_production_ready()
-    engine = sa.create_engine(settings.sync_database_url, pool_pre_ping=True)
+    engine = create_sync_engine_for(settings)
     redis_client = redis.Redis.from_url(settings.redis_url, decode_responses=True)
 
     def publish(business_id: str, payload: dict) -> None:

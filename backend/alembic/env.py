@@ -22,7 +22,9 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
-    engine = create_engine(_url(), poolclass=pool.NullPool)
+    # Prepared statements off when going through a transaction-mode pooler (see app.db.create_sync_engine_for).
+    connect_args = {"prepare_threshold": None} if get_settings().db_pooler_mode == "transaction" else {}
+    engine = create_engine(_url(), poolclass=pool.NullPool, connect_args=connect_args)
     with engine.connect() as connection:
         context.configure(connection=connection, target_metadata=target_metadata, compare_type=True)
         with context.begin_transaction():

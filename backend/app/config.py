@@ -23,6 +23,7 @@ DEFAULT_SECRETS_FILE = REPO_ROOT / "secrets.txt"
 SECRET_KEY_ALIASES = {
     "DEEPGRAM_API_KEY_STT": "DEEPGRAM_API_KEY",
     "ELEVEN_API_KEY_TTS": "ELEVEN_API_KEY",
+    "POSTGRESS_DB_CONNECTION_STRING": "NEON_DATABASE_URL",
 }
 
 SUPPORTED_LANGUAGES: dict[str, str] = {
@@ -112,6 +113,10 @@ class Settings(BaseSettings):
 
     # Infrastructure
     database_url: str = "postgresql://voiceai:voiceai@127.0.0.1:55432/voiceai"
+    # The hosted (Neon) database, used only by `app.scripts.neon_setup`; the running app always uses DATABASE_URL.
+    neon_database_url: SecretStr | None = Field(
+        default=None, validation_alias=AliasChoices("neon_database_url", "postgress_db_connection_string")
+    )
     db_pooler_mode: Literal["session", "transaction"] = "session"
     redis_url: str = "redis://127.0.0.1:56379/0"
     celery_broker_url: str | None = None

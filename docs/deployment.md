@@ -23,8 +23,15 @@ into the image.
    (The first migration also runs these; doing it up front avoids permission surprises.)
 3. Copy the **pooled** connection string (host contains `-pooler`), e.g.
    `postgresql://user:pass@ep-xyz-pooler.eu-central-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require`.
-   Use it as `DATABASE_URL` and set `DB_POOLER_MODE=transaction` (disables asyncpg prepared-statement caching, which
-   PgBouncer's transaction mode cannot support). With a direct (non-pooled) URL use `DB_POOLER_MODE=session`.
+   Use it as `DATABASE_URL` and set `DB_POOLER_MODE=transaction` (disables asyncpg statement caching and psycopg
+   server-side prepared statements, which PgBouncer's transaction mode cannot support). With a direct (non-pooled)
+   URL use `DB_POOLER_MODE=session`.
+4. One-command preparation from your machine: put the pooled URL in `secrets.txt` as
+   `POSTGRESS_DB_CONNECTION_STRING= …` (or set `NEON_DATABASE_URL`) and run
+   `uv run python -m app.scripts.neon_setup [--seed]` in `backend/`. It checks the extensions are available, runs the
+   migrations over the **direct** endpoint (the `-pooler` host swapped for the direct one), optionally seeds the demo
+   data, verifies the HNSW/full-text indexes and tests the pooled connection with both drivers. Railway's pre-deploy
+   `python -m app.scripts.release` then only applies future migrations.
 
 ## 2. AWS S3
 - Bucket in your region; keep "Block all public access" ON (downloads use short-lived presigned URLs).

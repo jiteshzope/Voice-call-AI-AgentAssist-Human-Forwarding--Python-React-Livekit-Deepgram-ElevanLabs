@@ -15,6 +15,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
+from app.db import create_sync_engine_for
 from app.models.chunks import DocumentChunk
 from app.models.knowledge import Document, DocumentStatus, DocumentVersion
 from app.rag.chunking import chunk_sections
@@ -48,7 +49,7 @@ def default_deps() -> IngestionDeps:
     settings: Settings = get_settings()
     redis_client = redis.Redis.from_url(settings.redis_url, decode_responses=True)
     return IngestionDeps(
-        engine=sa.create_engine(settings.sync_database_url, pool_pre_ping=True),
+        engine=create_sync_engine_for(settings),
         storage=S3Storage(settings),
         embedder=get_embedder(settings),
         publish=lambda business_id, payload: publish_business_event_sync(redis_client, business_id, payload),
