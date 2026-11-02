@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import uuid
 from datetime import date
-
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -87,8 +86,14 @@ async def add_transcript(call_id: uuid.UUID, body: TranscriptEntry, session: Ses
     await _call_and_business(session, call_id)
     result = await session.execute(
         insert(CallTranscriptEntry)
-        .values(id=uuid.uuid4(), call_id=call_id, seq=body.seq, speaker=body.speaker.value, text=body.text,
-                language=body.language)
+        .values(
+            id=uuid.uuid4(),
+            call_id=call_id,
+            seq=body.seq,
+            speaker=body.speaker.value,
+            text=body.text,
+            language=body.language,
+        )
         .on_conflict_do_nothing(constraint="uq_call_transcript_entries_call_seq")
     )
     await session.commit()
@@ -119,10 +124,17 @@ class CustomerDetailsUpdate(BaseModel):
 
 
 @router.patch("/{call_id}/customer")
-async def update_customer(call_id: uuid.UUID, body: CustomerDetailsUpdate, session: SessionDep, redis: RedisDep) -> dict:
+async def update_customer(
+    call_id: uuid.UUID, body: CustomerDetailsUpdate, session: SessionDep, redis: RedisDep
+) -> dict:
     call, _ = await _call_and_business(session, call_id)
-    mapping = {"name": "customer_name", "email": "customer_email", "phone": "customer_phone",
-               "preferred_language": "preferred_language", "concern": "customer_concern"}
+    mapping = {
+        "name": "customer_name",
+        "email": "customer_email",
+        "phone": "customer_phone",
+        "preferred_language": "preferred_language",
+        "concern": "customer_concern",
+    }
     saved = {}
     for field, column in mapping.items():
         value = getattr(body, field)
@@ -184,8 +196,9 @@ async def book(call_id: uuid.UUID, body: AgentBooking, session: SessionDep, redi
         call_id=call.id,
     )
     await _tool_event(session, call.id, "book_appointment", {"slot_id": slot.id, "date": slot.date.isoformat()})
-    await publish_business_event(redis, str(business.id), {"type": "slot.updated", "business_id": str(business.id),
-                                                            "slot_id": slot.id})
+    await publish_business_event(
+        redis, str(business.id), {"type": "slot.updated", "business_id": str(business.id), "slot_id": slot.id}
+    )
     return slot.model_dump(mode="json")
 
 
@@ -208,7 +221,9 @@ async def request_handoff(call_id: uuid.UUID, body: HandoffRequest, request: Req
     await _call_and_business(session, call_id)
     await session.close()
     result = await HandoffService(request.app.state).request_handoff(
-        str(call_id), reason=body.reason, preferred_language=body.preferred_language,
+        str(call_id),
+        reason=body.reason,
+        preferred_language=body.preferred_language,
         customer_concern=body.customer_concern,
     )
     return result.as_dict()
@@ -235,4 +250,3 @@ class EndCall(BaseModel):
 async def end(call_id: uuid.UUID, body: EndCall, request: Request) -> dict:
     ended = await call_service.end_call(request.app.state, call_id, body.reason)
     return {"ended": ended}
-

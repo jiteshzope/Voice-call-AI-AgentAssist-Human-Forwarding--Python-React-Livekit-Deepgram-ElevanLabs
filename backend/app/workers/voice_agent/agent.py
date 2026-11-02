@@ -37,7 +37,13 @@ from app.config import Settings, get_settings
 from app.services.livekit_service import customer_identity
 from app.workers.voice_agent.api_client import InternalApi, InternalApiError
 from app.workers.voice_agent.control import ControlCallbacks, run_call_control
-from app.workers.voice_agent.prompts import build_instructions, filler_line, greeting, hold_line, transfer_line
+from app.workers.voice_agent.prompts import (
+    build_instructions,
+    filler_line,
+    greeting,
+    hold_line,
+    transfer_line,
+)
 from app.workers.voice_agent.tools import ReceptionistTools
 
 logger = logging.getLogger("voiceai.agent")
@@ -185,19 +191,21 @@ class TranscriptRecorder:
     async def _drain(self) -> None:
         while True:
             seq, speaker, text, language = await self._queue.get()
-            for attempt in range(3):
-                try:
-                    await self.api.add_transcript(self.call_id, seq, speaker, text, language)
-                    break
-                except InternalApiError as exc:
-                    logger.warning("transcript post failed (attempt %d): %s", attempt + 1, exc)
-                    await asyncio.sleep(0.5 * (attempt + 1))
+            try:
+                for attempt in range(3):
+                    try:
+                        await self.api.add_transcript(self.call_id, seq, speaker, text, language)
+                        break
+                    except InternalApiError as exc:
+                        logger.warning("transcript post failed (attempt %d): %s", attempt + 1, exc)
+                        await asyncio.sleep(0.5 * (attempt + 1))
+            finally:
+                self._queue.task_done()
 
-    async def flush(self, timeout: float = 3.0) -> None:
+    async def flush(self, wait_s: float = 3.0) -> None:
+        """Wait until every queued turn has been *posted* (not merely dequeued), then stop the drainer."""
         with contextlib.suppress(TimeoutError):
-            async with asyncio.timeout(timeout):
-                while not self._queue.empty():
-                    await asyncio.sleep(0.05)
+            await asyncio.wait_for(self._queue.join(), wait_s)
         self._task.cancel()
 
 
@@ -331,6 +339,7 @@ async def entrypoint(ctx: JobContext) -> None:
 
 def build_server(settings: Settings | None = None) -> AgentServer:
     settings = settings or get_settings()
+    settings.assert_production_ready()
     server = AgentServer(
         ws_url=settings.livekit_url,
         api_key=settings.secret("livekit_api_key"),

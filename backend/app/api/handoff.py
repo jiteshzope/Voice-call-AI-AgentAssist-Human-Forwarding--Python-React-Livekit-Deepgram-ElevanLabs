@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 
 from app.api.receptionist import is_assigned
-from app.deps import RedisDep, ReceptionistUser, SessionDep
+from app.deps import ReceptionistUser, RedisDep, SessionDep
 from app.models.calls import Call, CallState, CallTranscriptEntry
 from app.models.identity import Business
 from app.realtime.channels import busy_key, call_key

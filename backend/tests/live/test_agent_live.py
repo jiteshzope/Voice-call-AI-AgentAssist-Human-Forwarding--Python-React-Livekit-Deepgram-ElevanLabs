@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-
 import pytest
 from livekit.agents import AgentSession, ChatContext
 from livekit.plugins import openai

@@ -17,7 +17,12 @@ from app.rag.embeddings import MockEmbedder, TransientEmbeddingError
 from app.services.storage import S3Storage
 from app.workers import ingestion
 from app.workers.dispatcher import dispatch_once
-from app.workers.ingestion import IngestionDeps, PermanentIngestionError, TransientIngestionError, run_ingestion
+from app.workers.ingestion import (
+    IngestionDeps,
+    PermanentIngestionError,
+    TransientIngestionError,
+    run_ingestion,
+)
 from tests.factories import seeded_business_id, sync_engine
 from tests.fixtures_files import MARKDOWN_FAQ, make_pdf
 from tests.helpers import auth, login

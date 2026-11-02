@@ -183,16 +183,25 @@ class HandoffService:
             return HandoffResult("ended")
         if call.get("state") in ("offered", "joining", "human_connecting", "human_active"):
             return HandoffResult("already_in_progress", receptionist_id=call.get("receptionist_id"))
-        await self.redis.hset(call_key(call_id), mapping={"preferred_language": preferred_language or "",
-                                                          "handoff_reason": reason or "",
-                                                          "customer_concern": customer_concern or ""})
+        await self.redis.hset(
+            call_key(call_id),
+            mapping={
+                "preferred_language": preferred_language or "",
+                "handoff_reason": reason or "",
+                "customer_concern": customer_concern or "",
+            },
+        )
         await self.redis.delete(tried_key(call_id))
-        updates: dict[str, Any] = {"handoff_reason": reason, "customer_concern": customer_concern,
-                                   "handoff_requested_at": _now()}
+        updates: dict[str, Any] = {
+            "handoff_reason": reason,
+            "customer_concern": customer_concern,
+            "handoff_requested_at": _now(),
+        }
         if preferred_language:
             updates["preferred_language"] = preferred_language
-        await self._db_update(call_id, "handoff_requested",
-                              {"reason": reason, "preferred_language": preferred_language}, **updates)
+        await self._db_update(
+            call_id, "handoff_requested", {"reason": reason, "preferred_language": preferred_language}, **updates
+        )
         return await self.offer_next(call_id)
 
     async def offer_next(self, call_id: str) -> HandoffResult:
@@ -237,9 +246,12 @@ class HandoffService:
                 "offer_expires_at": datetime.fromtimestamp(deadline, UTC).isoformat(),
             }
             await notify_connection(self.redis, route["process_id"], route["connection_id"], payload)
-            await self._db_update(call_id, "handoff_offered", {"receptionist_id": receptionist_id,
-                                                               "handoff_id": handoff_id},
-                                  status=CallState.offered.value)
+            await self._db_update(
+                call_id,
+                "handoff_offered",
+                {"receptionist_id": receptionist_id, "handoff_id": handoff_id},
+                status=CallState.offered.value,
+            )
             return HandoffResult("offered", receptionist_id=receptionist_id, handoff_id=handoff_id)
 
         reason = "no_language_match" if not any_match else "none_online_for_language"
@@ -250,21 +262,35 @@ class HandoffService:
         await self._db_update(call_id, "handoff_failed", {"reason": reason}, status=CallState.ai_active.value)
         await self._notify_voice(call, {"type": "handoff.failed", "call_id": call_id, "reason": reason})
 
-    async def _release_and_continue(self, call_id: str, handoff_id: str, receptionist_id: str, reason: str,
-                                    allowed_states: str) -> bool:
+    async def _release_and_continue(
+        self, call_id: str, handoff_id: str, receptionist_id: str, reason: str, allowed_states: str
+    ) -> bool:
         released = await self.redis.eval(
-            RELEASE, 2, call_key(call_id), busy_key(receptionist_id), handoff_id,
-            busy_value(call_id, handoff_id), allowed_states,
+            RELEASE,
+            2,
+            call_key(call_id),
+            busy_key(receptionist_id),
+            handoff_id,
+            busy_value(call_id, handoff_id),
+            allowed_states,
         )
         if not released:
             return False
         await self.redis.zrem(DEADLINES_KEY, f"{call_id}|{handoff_id}")
         await self.redis.sadd(tried_key(call_id), receptionist_id)
         await self.redis.expire(tried_key(call_id), 3600)
-        await self._db_update(call_id, f"handoff_{reason}", {"receptionist_id": receptionist_id, "handoff_id": handoff_id},
-                              status=CallState.ai_active.value, assigned_receptionist_id=None)
-        await notify_user(self.redis, receptionist_id,
-                          {"type": "handoff.cancelled", "call_id": call_id, "handoff_id": handoff_id, "reason": reason})
+        await self._db_update(
+            call_id,
+            f"handoff_{reason}",
+            {"receptionist_id": receptionist_id, "handoff_id": handoff_id},
+            status=CallState.ai_active.value,
+            assigned_receptionist_id=None,
+        )
+        await notify_user(
+            self.redis,
+            receptionist_id,
+            {"type": "handoff.cancelled", "call_id": call_id, "handoff_id": handoff_id, "reason": reason},
+        )
         result = await self.offer_next(call_id)
         if result.status == "no_receptionist_available":
             await self._fail(call_id, result.reason or "none_available")
@@ -297,11 +323,18 @@ class HandoffService:
     # ---------- receptionist side ----------
 
     async def accept(self, call_id: str, handoff_id: str, receptionist_id: str) -> int:
-        result = await self.redis.eval(TRANSITION, 1, call_key(call_id), "offered", "joining", receptionist_id, handoff_id)
+        result = await self.redis.eval(
+            TRANSITION, 1, call_key(call_id), "offered", "joining", receptionist_id, handoff_id
+        )
         if result == 1:
             await self.redis.zrem(DEADLINES_KEY, f"{call_id}|{handoff_id}")
-            await self._db_update(call_id, "handoff_accepted", {"receptionist_id": receptionist_id},
-                                  status=CallState.joining.value, assigned_receptionist_id=uuid.UUID(receptionist_id))
+            await self._db_update(
+                call_id,
+                "handoff_accepted",
+                {"receptionist_id": receptionist_id},
+                status=CallState.joining.value,
+                assigned_receptionist_id=uuid.UUID(receptionist_id),
+            )
         return int(result)
 
     async def receptionist_ready(self, call_id: str, handoff_id: str, receptionist_id: str) -> int:
@@ -311,8 +344,12 @@ class HandoffService:
         if result in (1, 2):
             call = await self.redis.hgetall(call_key(call_id))
             if result == 1:
-                await self._db_update(call_id, "receptionist_joined", {"receptionist_id": receptionist_id},
-                                      status=CallState.human_connecting.value)
+                await self._db_update(
+                    call_id,
+                    "receptionist_joined",
+                    {"receptionist_id": receptionist_id},
+                    status=CallState.human_connecting.value,
+                )
             if not getattr(self.state, "drop_ready_publish", False):  # test hook: simulate a lost pub/sub message
                 await self._notify_voice(
                     call, {"type": "receptionist.ready", "call_id": call_id, "handoff_id": handoff_id}
@@ -323,10 +360,18 @@ class HandoffService:
         result = await self.redis.eval(AI_STOPPED, 1, call_key(call_id), voice_session_id, handoff_id)
         if result == 1:
             call = await self.redis.hgetall(call_key(call_id))
-            await self._db_update(call_id, "human_active", {"receptionist_id": call.get("receptionist_id")},
-                                  status=CallState.human_active.value, human_connected_at=_now())
-            await notify_user(self.redis, call["receptionist_id"],
-                              {"type": "call.human_active", "call_id": call_id, "handoff_id": handoff_id})
+            await self._db_update(
+                call_id,
+                "human_active",
+                {"receptionist_id": call.get("receptionist_id")},
+                status=CallState.human_active.value,
+                human_connected_at=_now(),
+            )
+            await notify_user(
+                self.redis,
+                call["receptionist_id"],
+                {"type": "call.human_active", "call_id": call_id, "handoff_id": handoff_id},
+            )
         return int(result)
 
     async def on_call_ended(self, call_id: str, snapshot: dict[str, str], reason: str) -> None:

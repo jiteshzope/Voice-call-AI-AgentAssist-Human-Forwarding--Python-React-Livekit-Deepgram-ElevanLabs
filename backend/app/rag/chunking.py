@@ -77,24 +77,10 @@ def chunk_sections(
         window: list[str] = []
         window_tokens = 0
 
-        def emit() -> None:
-            body = "\n".join(window).strip()
-            if body:
-                content = f"{header}\n{body}"
-                chunks.append(
-                    Chunk(
-                        index=len(chunks),
-                        content=content,
-                        heading=section.heading,
-                        page=section.page,
-                        token_count=count_tokens(content),
-                    )
-                )
-
         for unit in units:
             unit_tokens = count_tokens(unit)
             if window and window_tokens + unit_tokens > budget:
-                emit()
+                _emit(chunks, header, section, window)
                 # carry trailing units (≤ overlap tokens) into the next window for continuity
                 carried: list[str] = []
                 carried_tokens = 0
@@ -107,5 +93,20 @@ def chunk_sections(
                 window, window_tokens = carried, carried_tokens
             window.append(unit)
             window_tokens += unit_tokens
-        emit()
+        _emit(chunks, header, section, window)
     return chunks
+
+
+def _emit(chunks: list[Chunk], header: str, section: Section, window: list[str]) -> None:
+    body = "\n".join(window).strip()
+    if body:
+        content = f"{header}\n{body}"
+        chunks.append(
+            Chunk(
+                index=len(chunks),
+                content=content,
+                heading=section.heading,
+                page=section.page,
+                token_count=count_tokens(content),
+            )
+        )

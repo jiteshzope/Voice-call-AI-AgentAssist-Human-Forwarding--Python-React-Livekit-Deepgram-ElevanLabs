@@ -47,6 +47,7 @@ async def _sweep_offers(app: FastAPI) -> None:
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
+    settings.assert_production_ready()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):

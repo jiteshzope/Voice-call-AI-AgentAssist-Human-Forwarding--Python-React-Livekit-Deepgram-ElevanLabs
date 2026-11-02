@@ -133,3 +133,24 @@ def test_spoken_emails_are_normalised(spoken: str, expected: str) -> None:
     from app.workers.voice_agent.tools import normalize_spoken_email
 
     assert normalize_spoken_email(spoken) == expected
+
+
+async def test_transcript_flush_waits_for_in_flight_post() -> None:
+    """Regression: flush() used to return once the queue was empty, cancelling the last post mid-request."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from app.workers.voice_agent.agent import TranscriptRecorder
+
+    posted = []
+
+    class SlowApi:
+        async def add_transcript(self, call_id, seq, speaker, text, language):
+            await asyncio.sleep(0.3)
+            posted.append((seq, speaker, text))
+
+    recorder = TranscriptRecorder(SlowApi(), "call-1")  # type: ignore[arg-type]
+    recorder.on_item(SimpleNamespace(item=SimpleNamespace(role="assistant", text_content="Goodbye!")))
+    await asyncio.sleep(0.05)  # the drainer has taken the item; the queue is now empty
+    await recorder.flush()
+    assert posted == [(0, "agent", "Goodbye!")]

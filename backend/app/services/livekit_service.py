@@ -49,7 +49,9 @@ def customer_token(settings: Settings, *, call_id: str, room_name: str, display_
         )
         .with_room_config(
             api.RoomConfiguration(
-                agents=[api.RoomAgentDispatch(agent_name=settings.agent_name, metadata=json.dumps({"call_id": call_id}))]
+                agents=[
+                    api.RoomAgentDispatch(agent_name=settings.agent_name, metadata=json.dumps({"call_id": call_id}))
+                ]
             )
         )
         .to_jwt()
@@ -79,7 +81,9 @@ class RoomService:
 
     def _client(self) -> api.LiveKitAPI:
         url, key, secret = _credentials(self._settings)
-        return api.LiveKitAPI(url=url.replace("wss://", "https://").replace("ws://", "http://"), api_key=key, api_secret=secret)
+        return api.LiveKitAPI(
+            url=url.replace("wss://", "https://").replace("ws://", "http://"), api_key=key, api_secret=secret
+        )
 
     async def participant_identities(self, room_name: str) -> set[str]:
         client = self._client()

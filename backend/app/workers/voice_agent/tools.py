@@ -119,7 +119,11 @@ class ReceptionistTools:
                 self.preferred_language = preferred_language
         try:
             result = await self.api.save_customer(
-                self.call_id, name=name, email=email, phone=phone, preferred_language=preferred_language,
+                self.call_id,
+                name=name,
+                email=email,
+                phone=phone,
+                preferred_language=preferred_language,
                 concern=concern,
             )
         except InternalApiError as exc:
@@ -138,7 +142,9 @@ class ReceptionistTools:
             return "The knowledge base is not reachable. Say you will find out and offer a callback."
         passages = data.get("passages", [])
         if not passages:
-            return "Nothing relevant was found in the business documents. Do not guess; offer a callback or a colleague."
+            return (
+                "Nothing relevant was found in the business documents. Do not guess; offer a callback or a colleague."
+            )
         snippets = "\n".join(f"[{i + 1}] {p['content'].split(chr(10), 1)[-1][:700]}" for i, p in enumerate(passages))
         return f"Relevant passages from the business documents (answer only from these):\n{snippets}"
 
@@ -157,9 +163,7 @@ class ReceptionistTools:
         self.last_handoff_status = status
         language_name = LANGUAGE_NAMES.get(language or "", "the caller's language")
         if status == "offered":
-            return (
-                f"A {language_name}-speaking receptionist is being connected. Tell the caller to hold for a moment."
-            )
+            return f"A {language_name}-speaking receptionist is being connected. Tell the caller to hold for a moment."
         if status == "already_in_progress":
             return "A receptionist is already being connected. Ask the caller to hold."
         if status == "ended":

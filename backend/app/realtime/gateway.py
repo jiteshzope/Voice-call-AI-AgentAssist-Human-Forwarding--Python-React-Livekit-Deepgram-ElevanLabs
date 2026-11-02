@@ -28,7 +28,9 @@ from app.realtime.registry import Connection, ConnectionRegistry
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["realtime"])
-internal_router = APIRouter(prefix="/internal/realtime", tags=["internal"], dependencies=[Depends(require_internal_token)])
+internal_router = APIRouter(
+    prefix="/internal/realtime", tags=["internal"], dependencies=[Depends(require_internal_token)]
+)
 
 TICKET_TTL_S = 30
 IDLE_TIMEOUT_S = 60  # no heartbeat for this long → close the socket
@@ -39,7 +41,9 @@ CLOSE_UNAUTHORIZED = 4401
 async def create_ticket(user: CurrentUser, redis: RedisDep) -> dict:
     """One-time, short-lived ticket so the long-lived JWT never appears in a WebSocket URL."""
     ticket = secrets.token_urlsafe(32)
-    await redis.set(ws_ticket_key(ticket), json.dumps({"user_id": str(user.id), "role": user.role.value}), ex=TICKET_TTL_S)
+    await redis.set(
+        ws_ticket_key(ticket), json.dumps({"user_id": str(user.id), "role": user.role.value}), ex=TICKET_TTL_S
+    )
     return {"ticket": ticket, "expires_in": TICKET_TTL_S}
 
 
@@ -82,9 +86,16 @@ async def websocket_endpoint(websocket: WebSocket, ticket: str | None = Query(de
     registry: ConnectionRegistry = app.state.connections
     registry.add(connection)
     await register_connection(
-        redis, user_id=user_id, role=role, process_id=process_id, connection_id=connection.connection_id, presence_ttl=ttl
+        redis,
+        user_id=user_id,
+        role=role,
+        process_id=process_id,
+        connection_id=connection.connection_id,
+        presence_ttl=ttl,
     )
-    await connection.send({"type": "connection.ready", "connection_id": connection.connection_id, "process_id": process_id})
+    await connection.send(
+        {"type": "connection.ready", "connection_id": connection.connection_id, "process_id": process_id}
+    )
 
     hooks = getattr(app.state, "on_connect_hooks", [])
     for hook in hooks:
@@ -104,7 +115,7 @@ async def websocket_endpoint(websocket: WebSocket, ticket: str | None = Query(de
                     presence_ttl=ttl,
                 )
                 await connection.send({"type": "heartbeat.ack"})
-    except (WebSocketDisconnect, TimeoutError, asyncio.TimeoutError, RuntimeError, ValueError):
+    except (WebSocketDisconnect, TimeoutError, RuntimeError, ValueError):
         pass
     finally:
         registry.remove(connection.connection_id)

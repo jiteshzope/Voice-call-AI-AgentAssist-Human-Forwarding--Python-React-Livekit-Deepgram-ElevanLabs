@@ -85,7 +85,10 @@ def _base_query(*columns):
 async def _semantic(session: AsyncSession, business_id, model: str, query_vector: list[float]) -> list[uuid.UUID]:
     distance = DocumentChunk.embedding.cosine_distance(query_vector)
     rows = await session.scalars(
-        _base_query(DocumentChunk.id).where(_eligible(business_id, model)).order_by(distance).limit(CANDIDATES_PER_RETRIEVER)
+        _base_query(DocumentChunk.id)
+        .where(_eligible(business_id, model))
+        .order_by(distance)
+        .limit(CANDIDATES_PER_RETRIEVER)
     )
     return list(rows)
 

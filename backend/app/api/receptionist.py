@@ -9,7 +9,7 @@ from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
-from app.deps import RedisDep, ReceptionistUser, SessionDep
+from app.deps import ReceptionistUser, RedisDep, SessionDep
 from app.errors import NotFound
 from app.models.identity import Business, ReceptionistAssignment, User
 from app.models.scheduling import BookedBy

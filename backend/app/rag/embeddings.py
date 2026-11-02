@@ -82,7 +82,12 @@ class OpenAIEmbedder:
     def _translate(exc: Exception) -> Exception:
         import openai
 
-        transient = (openai.APIConnectionError, openai.APITimeoutError, openai.RateLimitError, openai.InternalServerError)
+        transient = (
+            openai.APIConnectionError,
+            openai.APITimeoutError,
+            openai.RateLimitError,
+            openai.InternalServerError,
+        )
         return TransientEmbeddingError(str(exc)) if isinstance(exc, transient) else exc
 
     def embed_texts(self, texts: list[str]) -> list[list[float]]:

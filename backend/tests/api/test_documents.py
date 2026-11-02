@@ -4,7 +4,6 @@ import uuid
 from urllib.parse import parse_qs, urlparse
 
 import boto3
-import httpx
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -136,7 +135,7 @@ async def test_db_failure_removes_s3_object(app) -> None:
 async def test_list_and_download(client) -> None:
     owner = await login(client, "business")
     first = (await _upload(client, owner, "first.txt", b"first document")).json()
-    second = (await _upload(client, owner, "Preise 2026.md", "# Preise\nHeizung".encode())).json()
+    second = (await _upload(client, owner, "Preise 2026.md", b"# Preise\nHeizung")).json()
 
     listed = (await client.get("/api/business/documents", headers=auth(owner))).json()
     ids = [d["id"] for d in listed]
@@ -158,7 +157,7 @@ async def test_list_and_download(client) -> None:
     engine.dispose()
     assert key in urlparse(body["url"]).path
     obj = _s3().get_object(Bucket=get_settings().s3_bucket_name, Key=key)
-    assert obj["Body"].read() == "# Preise\nHeizung".encode()
+    assert obj["Body"].read() == b"# Preise\nHeizung"
 
 
 async def test_tenant_isolation_and_receptionist_access(client) -> None:

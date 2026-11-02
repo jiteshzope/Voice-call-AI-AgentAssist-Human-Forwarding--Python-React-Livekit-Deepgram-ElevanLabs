@@ -12,10 +12,10 @@ from app.errors import NotFound
 from app.llm.provider import LLM, get_llm
 from app.models.calls import Call
 from app.models.identity import Business
-from app.services.calls import record_event
 from app.rag import retrieval
 from app.rag.embeddings import Embedder, get_embedder
 from app.rag.retrieval import SearchResult
+from app.services.calls import record_event
 
 router = APIRouter(tags=["knowledge"])
 internal_router = APIRouter(prefix="/internal", tags=["internal"], dependencies=[Depends(require_internal_token)])

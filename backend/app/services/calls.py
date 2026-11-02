@@ -30,7 +30,9 @@ def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-async def record_event(session: AsyncSession, call_id: uuid.UUID, type_: str, data: dict[str, Any] | None = None) -> None:
+async def record_event(
+    session: AsyncSession, call_id: uuid.UUID, type_: str, data: dict[str, Any] | None = None
+) -> None:
     session.add(CallEvent(call_id=call_id, type=type_, data=data or {}))
 
 

@@ -59,9 +59,13 @@ markers = [
 addopts = "--import-mode=importlib -m 'not live and not s3live and not livekit'"
 
 [tool.ruff]
-line-length = 110
+line-length = 120
 target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "ASYNC"]
-ignore = ["B008"]
+ignore = ["B008", "UP042"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["E501", "ASYNC109", "ASYNC110", "ASYNC210"]
+"app/workers/voice_agent/prompts.py" = ["E501"]  # prompt text, wrapping would change it

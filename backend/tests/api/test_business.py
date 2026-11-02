@@ -7,7 +7,6 @@ import pytest
 from sqlalchemy.orm import Session
 
 from app.models.scheduling import BookedBy, Booking
-
 from tests.factories import berlin_day, create_business, sync_engine
 from tests.helpers import auth, login, login_as
 

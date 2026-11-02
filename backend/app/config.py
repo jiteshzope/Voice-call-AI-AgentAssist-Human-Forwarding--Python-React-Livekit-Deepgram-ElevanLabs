@@ -204,6 +204,29 @@ class Settings(BaseSettings):
         value = getattr(self, name)
         return value.get_secret_value() if value is not None else None
 
+    def production_problems(self) -> list[str]:
+        """Configuration that is acceptable for local development but unsafe in production."""
+        if self.app_env != "production":
+            return []
+        problems = []
+        jwt = self.secret("jwt_secret") or ""
+        if jwt in INSECURE_DEFAULTS or len(jwt) < 32:
+            problems.append("JWT_SECRET must be set to a random value of at least 32 characters")
+        token = self.secret("internal_api_token") or ""
+        if token in INSECURE_DEFAULTS or len(token) < 24:
+            problems.append("INTERNAL_API_TOKEN must be set to a random value of at least 24 characters")
+        if "*" in self.cors_origin_list or not self.cors_origin_list:
+            problems.append("CORS_ORIGINS must list the frontend origin(s) explicitly (no '*')")
+        return problems
+
+    def assert_production_ready(self) -> None:
+        problems = self.production_problems()
+        if problems:
+            raise RuntimeError("Refusing to start with insecure production settings:\n- " + "\n- ".join(problems))
+
+
+INSECURE_DEFAULTS = {"dev-insecure-jwt-secret-change-me", "dev-internal-token", "changeme", ""}
+
 
 @lru_cache
 def get_settings() -> Settings:
