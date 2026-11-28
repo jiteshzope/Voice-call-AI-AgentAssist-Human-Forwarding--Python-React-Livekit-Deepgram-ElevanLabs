@@ -16,6 +16,7 @@ real: browser ⇄ LiveKit ⇄ Python agent (Deepgram → gpt-5-nano → ElevenLa
 | Roles | eGroup admin (receptionists, languages, assignments) · business owner (profile, numbers, slots, documents) · receptionist (assigned businesses, booking, knowledge search, live calls) |
 | Voice | LiveKit Agents worker per call; German greeting with English offer; replies in the caller's language; tools for slots, booking, caller details, knowledge search and handoff |
 | Handoff | Language-aware, atomic (Redis Lua) and acknowledged: offer → accept → receptionist verified in the room → AI stops → human live; works across many FastAPI processes |
+| Resilience | Every waiting state has a Redis deadline (offer, join, AI stop, rejoin grace); LiveKit webhooks end or re-route calls when a caller, receptionist or the agent drops out; a reaper closes stale calls; the voice job shuts down cleanly on startup failure, supersession or lost supervision |
 | Knowledge | Upload → S3 → transactional outbox → Celery → heading-aware chunks → pgvector + full-text → hybrid retrieval (RRF) with cited answers |
 | Realtime | WebSockets with one-time tickets, per-process socket registries, Redis presence + pub/sub routing |
 

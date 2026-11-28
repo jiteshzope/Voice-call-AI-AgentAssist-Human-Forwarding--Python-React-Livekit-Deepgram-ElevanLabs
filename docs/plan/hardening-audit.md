@@ -102,7 +102,7 @@ Status legend: `[ ]` open · `[x]` fixed and verified · `[-]` deliberately not 
 
 ## 7. Celery / kombu
 
-- [ ] **C1** `worker_cancel_long_running_tasks_on_connection_loss=True`, broker `socket_timeout`,
+- [x] **C1** `worker_cancel_long_running_tasks_on_connection_loss=True`, broker `socket_timeout`,
   `socket_connect_timeout`, `health_check_interval`, `retry_on_timeout`; visibility timeout documented against
   task time limit (ChatGPT C4/C5: redelivery after a crash is not capped by `max_retries`; add a delivery-count
   guard via `self.request.delivery_info['redelivered']` → fail fast on a second redelivery).
