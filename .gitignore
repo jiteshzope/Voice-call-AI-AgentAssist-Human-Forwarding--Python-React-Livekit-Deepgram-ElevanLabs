@@ -42,5 +42,3 @@ frontend/e2e/.generated/
 # Generated deployment variable blocks (contain secrets)
 .deploy/
 
-# Personal dated fix notes (kept out of the repository)
-FIXES-*.md
