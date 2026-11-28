@@ -88,7 +88,10 @@ async def login(
         async with redis.pipeline(transaction=True) as pipe:
             pipe.incr(key)
             pipe.expire(key, settings.login_window_s, nx=True)
-            await pipe.execute()
+            failures, _ = await pipe.execute()
+        # Decide on the counter's own result: a burst of parallel attempts cannot all slip past the pre-check.
+        if int(failures) > settings.login_max_failures:
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many failed attempts, try again later")
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail=INVALID_CREDENTIALS)
 
     await redis.delete(key)

@@ -44,9 +44,6 @@ def ws_ticket_key(ticket: str) -> str:
     return f"wsticket:{ticket}"
 
 
-RECEPTIONISTS_SET = "receptionists"
-
-
 def publish_business_event_sync(redis_client, business_id: str, payload: dict[str, Any]) -> None:
     redis_client.publish(business_channel(business_id), json.dumps(payload, default=str))
 

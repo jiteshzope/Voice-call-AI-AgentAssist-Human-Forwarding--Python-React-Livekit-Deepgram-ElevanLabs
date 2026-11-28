@@ -77,7 +77,6 @@ def test_receptionist_presence_lifecycle(tc: TestClient, r: sync_redis.Redis) ->
         assert presence["connection_id"] == ready["connection_id"]
         assert presence["process_id"] == ready["process_id"]
         assert 0 < r.ttl(presence_key(me["id"])) <= 45
-        assert r.sismember("receptionists", me["id"])
         assert r.hget(user_connections_key(me["id"]), ready["connection_id"]) == ready["process_id"]
 
         r.expire(presence_key(me["id"]), 10)
@@ -130,3 +129,16 @@ def test_business_event_reaches_owner_socket(tc: TestClient, r: sync_redis.Redis
 def test_internal_notify_requires_token(tc: TestClient) -> None:
     resp = tc.post("/internal/realtime/notify", json={"user_id": "x", "payload": {}})
     assert resp.status_code == 401
+
+
+def test_heartbeat_recreates_routing_record_with_ttl(tc: TestClient, r: sync_redis.Redis) -> None:
+    """If the routing hash expired between heartbeats, the next heartbeat recreates it with a TTL (never forever)."""
+    token = _token(tc, "receptionist")
+    me = _me(tc, token)
+    with tc.websocket_connect(f"/ws?ticket={_ticket(tc, token)}") as ws:
+        ready = ws.receive_json()
+        r.delete(user_connections_key(me["id"]))
+        ws.send_json({"type": "heartbeat"})
+        assert ws.receive_json() == {"type": "heartbeat.ack"}
+        assert r.hget(user_connections_key(me["id"]), ready["connection_id"]) == ready["process_id"]
+        assert 0 < r.ttl(user_connections_key(me["id"])) <= 60

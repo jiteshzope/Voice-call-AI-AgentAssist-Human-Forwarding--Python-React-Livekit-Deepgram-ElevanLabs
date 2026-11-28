@@ -1,4 +1,9 @@
-"""Receptionist presence and user-connection routing records in Redis (ids only, never socket objects)."""
+"""Receptionist presence and user-connection routing records in Redis (ids only, never socket objects).
+
+Keys: `presence:{receptionist}` (which process/socket to ring; TTL refreshed by heartbeats) and
+`wsconn:user:{user}` (every live socket of a user → its process; TTL refreshed by heartbeats). Both expire on their
+own when a process dies, so a stale record can never outlive its socket by more than one TTL.
+"""
 
 from __future__ import annotations
 
@@ -8,12 +13,7 @@ from typing import Any
 
 from redis.asyncio import Redis
 
-from app.realtime.channels import (
-    RECEPTIONISTS_SET,
-    api_channel,
-    presence_key,
-    user_connections_key,
-)
+from app.realtime.channels import api_channel, presence_key, user_connections_key
 
 USER_CONNECTIONS_TTL_S = 60
 
@@ -58,15 +58,18 @@ async def register_connection(
         if role == "receptionist":
             # A new connection takes over presence (most recent dashboard wins).
             pipe.set(presence_key(user_id), presence_value(process_id, connection_id), ex=presence_ttl)
-            pipe.sadd(RECEPTIONISTS_SET, user_id)
         await pipe.execute()
 
 
 async def refresh_connection(
     redis: Redis, *, user_id: str, role: str, process_id: str, connection_id: str, presence_ttl: int
 ) -> int | None:
-    await redis.expire(user_connections_key(user_id), USER_CONNECTIONS_TTL_S)
-    await redis.hset(user_connections_key(user_id), connection_id, process_id)
+    # HSET then EXPIRE in one MULTI: if the hash had just expired, HSET recreates it and EXPIRE re-arms the TTL in the
+    # same step, so a routing record can never be left behind without an expiry.
+    async with redis.pipeline(transaction=True) as pipe:
+        pipe.hset(user_connections_key(user_id), connection_id, process_id)
+        pipe.expire(user_connections_key(user_id), USER_CONNECTIONS_TTL_S)
+        await pipe.execute()
     if role != "receptionist":
         return None
     return int(

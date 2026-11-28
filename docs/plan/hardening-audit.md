@@ -80,12 +80,12 @@ Status legend: `[ ]` open · `[x]` fixed and verified · `[-]` deliberately not 
 
 - [x] **R1 `ratelimit:callstart` INCR/EXPIRE not atomic** (ChatGPT A4) → IP locked forever. Pipeline with
   `EXPIRE NX`. Add a global per-minute cap too (proxy-spoofable client IP behind Railway).
-- [ ] **R2 `receptionists` set is write-only, grows forever** (ChatGPT E1). Remove it.
-- [ ] **R3 `refresh_connection`: EXPIRE then HSET** can recreate `wsconn:user:*` without TTL. HSET then EXPIRE in a
+- [x] **R2 `receptionists` set is write-only, grows forever** (ChatGPT E1). Remove it.
+- [x] **R3 `refresh_connection`: EXPIRE then HSET** can recreate `wsconn:user:*` without TTL. HSET then EXPIRE in a
   MULTI.
-- [ ] **R4 Gateway registry leak**: `registry.add` + `register_connection` run before the `try`; a Redis error
+- [x] **R4 Gateway registry leak**: `registry.add` + `register_connection` run before the `try`; a Redis error
   leaves a dead socket in the registry. Move inside try/finally.
-- [ ] **R5 Login counter check-then-act** (ChatGPT A3): decide on the INCR result. Minor; fix while there.
+- [x] **R5 Login counter check-then-act** (ChatGPT A3): decide on the INCR result. Minor; fix while there.
 - [x] **R6 `/api/health`** also reports the pub/sub subscriber task state.
 
 ## 6. Database practice

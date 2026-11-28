@@ -85,24 +85,26 @@ async def websocket_endpoint(websocket: WebSocket, ticket: str | None = Query(de
     )
     registry: ConnectionRegistry = app.state.connections
     registry.add(connection)
-    await register_connection(
-        redis,
-        user_id=user_id,
-        role=role,
-        process_id=process_id,
-        connection_id=connection.connection_id,
-        presence_ttl=ttl,
-    )
-    await connection.send(
-        {"type": "connection.ready", "connection_id": connection.connection_id, "process_id": process_id}
-    )
-
-    hooks = getattr(app.state, "on_connect_hooks", [])
-    for hook in hooks:
-        with suppress(Exception):
-            await hook(app, connection)
-
+    # From here on the socket is in the registry: every exit path (including a Redis error while registering) must
+    # reach the cleanup below, or this process would keep forwarding events to a dead socket.
     try:
+        await register_connection(
+            redis,
+            user_id=user_id,
+            role=role,
+            process_id=process_id,
+            connection_id=connection.connection_id,
+            presence_ttl=ttl,
+        )
+        await connection.send(
+            {"type": "connection.ready", "connection_id": connection.connection_id, "process_id": process_id}
+        )
+
+        hooks = getattr(app.state, "on_connect_hooks", [])
+        for hook in hooks:
+            with suppress(Exception):
+                await hook(app, connection)
+
         while True:
             message = await asyncio.wait_for(websocket.receive_json(), timeout=IDLE_TIMEOUT_S)
             if isinstance(message, dict) and message.get("type") == "heartbeat":
@@ -117,6 +119,8 @@ async def websocket_endpoint(websocket: WebSocket, ticket: str | None = Query(de
                 await connection.send({"type": "heartbeat.ack"})
     except (WebSocketDisconnect, TimeoutError, RuntimeError, ValueError):
         pass
+    except Exception:
+        logger.exception("WebSocket %s for user %s closed on error", connection.connection_id, user_id)
     finally:
         registry.remove(connection.connection_id)
         # Shielded: a disconnect can cancel this handler, but stale presence must still be removed.
