@@ -11,7 +11,7 @@ import os
 TEST_ENV = {
     "APP_ENV": "test",
     "DATABASE_URL": "postgresql://voiceai:voiceai@127.0.0.1:55432/voiceai_test",
-    "REDIS_URL": "redis://127.0.0.1:56379/15",
+    "REDIS_URL": "redis://127.0.0.1:46379/15",
     "LLM_PROVIDER": "mock",
     "EMBEDDING_PROVIDER": "mock",
     "VOICE_LLM_PROVIDER": "mock",

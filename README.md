@@ -38,7 +38,7 @@ environment variable.
 
 ## Run locally
 ```bash
-docker compose up -d postgres redis                  # Postgres+pgvector :55432, Redis :56379
+docker compose up -d postgres redis                  # Postgres+pgvector :55432, Redis :46379
 cd backend && uv sync
 uv run alembic upgrade head && uv run python -m app.scripts.seed --with-slots
 uv run python -m app.scripts.devstack --voice        # 2× FastAPI (:8000, :8001), dispatcher, Celery, voice worker

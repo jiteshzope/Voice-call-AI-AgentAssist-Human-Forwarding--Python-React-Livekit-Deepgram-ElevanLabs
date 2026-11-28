@@ -25,7 +25,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 E2E_ENV = {
     "APP_ENV": "development",
     "DATABASE_URL": "postgresql://voiceai:voiceai@127.0.0.1:55432/voiceai_e2e",
-    "REDIS_URL": "redis://127.0.0.1:56379/14",
+    "REDIS_URL": "redis://127.0.0.1:46379/14",
     "LLM_PROVIDER": "mock",
     "EMBEDDING_PROVIDER": "mock",
     "VOICE_LLM_PROVIDER": "mock",

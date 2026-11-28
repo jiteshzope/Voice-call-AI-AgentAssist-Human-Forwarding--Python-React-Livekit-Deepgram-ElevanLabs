@@ -123,7 +123,7 @@ class Settings(BaseSettings):
         default=None, validation_alias=AliasChoices("neon_database_url", "postgress_db_connection_string")
     )
     db_pooler_mode: Literal["session", "transaction"] = "session"
-    redis_url: str = "redis://127.0.0.1:56379/0"
+    redis_url: str = "redis://127.0.0.1:46379/0"
     celery_broker_url: str | None = None
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     public_api_base_url: str = "http://localhost:8000"
@@ -175,7 +175,13 @@ class Settings(BaseSettings):
 
     # Realtime / handoff / workers
     presence_ttl_s: int = 45
-    handoff_offer_timeout_s: int = 20
+    handoff_offer_timeout_s: int = 20  # ring time before the next receptionist is tried
+    handoff_join_timeout_s: int = 45  # accepted, but not in the LiveKit room yet → next receptionist
+    participant_rejoin_grace_s: int = 20  # a dropped customer/receptionist/agent may reconnect within this time
+    call_max_duration_s: int = 4 * 3600  # must stay below the 6 h Redis routing-record TTL
+    call_reaper_interval_s: int = 60
+    call_start_limit_per_ip_per_minute: int = 10
+    call_start_limit_global_per_minute: int = 60  # the client IP behind a proxy can be spoofed; bound the total too
     outbox_poll_interval_s: float = 1.0
 
     @classmethod

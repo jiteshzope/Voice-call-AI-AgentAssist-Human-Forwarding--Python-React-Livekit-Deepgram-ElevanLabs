@@ -34,7 +34,7 @@ FastAPI app factory, settings, async DB engine, Redis client, Alembic with exten
 - E2E (Playwright): home page loads, nav links navigate to the three login routes.
 
 ## Acceptance criteria
-- AC-00.1 `docker compose up -d postgres redis` starts both containers healthy on ports 55432/56379.
+- AC-00.1 `docker compose up -d postgres redis` starts both containers healthy on ports 55432/46379.
 - AC-00.2 `alembic upgrade head` succeeds on an empty database and the `vector` and `btree_gist` extensions exist.
 - AC-00.3 `GET /api/health` returns 200 with `database:"ok"`, `redis:"ok"` and a non-empty `process_id`; two
   processes started on ports 8000 and 8001 report different `process_id`s.

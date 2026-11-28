@@ -123,7 +123,7 @@ with citations. Shared by the voice agent tool and the receptionist search bar.
 | Service | Port |
 |---|---|
 | Postgres + pgvector (docker) | 55432 |
-| Redis (docker) | 56379 |
+| Redis (docker) | 46379 |
 | FastAPI process A / B | 8000 / 8001 |
 | nginx round-robin LB over A+B (docker, profile `lb`) | 58080 |
 | Vite dev server | 5173 |
