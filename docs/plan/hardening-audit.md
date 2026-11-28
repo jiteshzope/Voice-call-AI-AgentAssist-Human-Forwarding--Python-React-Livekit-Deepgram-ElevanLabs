@@ -94,8 +94,8 @@ Status legend: `[ ]` open · `[x]` fixed and verified · `[-]` deliberately not 
   `ix_outbox_pending` → `WHERE status='pending'` (ChatGPT D3); CHECK constraint on `calls.status` values (ChatGPT
   D4). Rewriting old migrations is allowed (not in production) but a new revision is cleaner; Neon must be
   re-migrated afterwards (`uv run python -m app.scripts.neon_setup`).
-- [ ] **D2 Outbox purge**: dispatcher deletes `dispatched` rows older than 7 days (keeps `failed`).
-- [ ] **D3 Stuck `processing` versions** (worker SIGKILL, 1 h visibility timeout): dispatcher marks versions in
+- [x] **D2 Outbox purge**: dispatcher deletes `dispatched` rows older than 7 days (keeps `failed`).
+- [x] **D3 Stuck `processing` versions** (worker SIGKILL, 1 h visibility timeout): dispatcher marks versions in
   `processing` longer than 2 × task time limit as failed with a clear message and publishes the status.
 - [-] **D4 Document versioning / delete endpoints** (ChatGPT D1/D2): product features, not robustness fixes; out of
   scope for this pass (noted for the user).
@@ -109,9 +109,9 @@ Status legend: `[ ]` open · `[x]` fixed and verified · `[-]` deliberately not 
 
 ## 8. Performance (small, safe)
 
-- [ ] **P1** Hybrid retrieval: run semantic and keyword queries concurrently (ChatGPT G2) — only if the AsyncSession
-  allows it safely (it does not share a session across concurrent awaits; use two sessions or keep sequential).
-  Decide during implementation; sequential is acceptable.
+- [-] **P1** Hybrid retrieval: run semantic and keyword queries concurrently (ChatGPT G2). Kept sequential: both
+  queries share one AsyncSession, which cannot run two statements at once; splitting sessions would cost a second
+  pooled connection per search for a saving of a few milliseconds on an indexed query.
 - [-] **P2** Voice latency tuning (ChatGPT G1): behaviour change needing live tests; not part of this pass.
 
 ## Verification plan

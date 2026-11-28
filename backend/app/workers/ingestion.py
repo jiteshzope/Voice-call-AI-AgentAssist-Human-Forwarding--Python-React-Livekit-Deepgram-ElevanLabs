@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
+from typing import Any
 
 import sqlalchemy as sa
 from botocore.exceptions import BotoCoreError, ClientError
@@ -42,6 +43,7 @@ class IngestionDeps:
     storage: S3Storage
     embedder: Embedder
     publish: Callable[[str, dict], None]
+    redis: Any = None  # crash-loop guard counters; optional so tests can run without it
 
 
 @lru_cache(maxsize=1)
@@ -53,7 +55,28 @@ def default_deps() -> IngestionDeps:
         storage=S3Storage(settings),
         embedder=get_embedder(settings),
         publish=lambda business_id, payload: publish_business_event_sync(redis_client, business_id, payload),
+        redis=redis_client,
     )
+
+
+MAX_REDELIVERIES = 2
+REDELIVERY_COUNTER_TTL_S = 24 * 3600
+
+
+def redelivery_exhausted(deps: IngestionDeps, version_id: str, redelivered: bool) -> bool:
+    """A task that keeps being redelivered because its worker keeps dying (out of memory on a huge file, a native
+    crash in a parser) is not covered by `max_retries`, which only counts explicit retries. Count redeliveries in
+    Redis and give up after a few, so one poisonous document cannot occupy the worker forever."""
+    if not redelivered or deps.redis is None:
+        return False
+    key = f"ingest:redelivered:{version_id}"
+    try:
+        count = int(deps.redis.incr(key))
+        deps.redis.expire(key, REDELIVERY_COUNTER_TTL_S)
+    except Exception:  # Redis trouble must not block ingestion itself
+        logger.exception("Could not count redelivery of %s", version_id)
+        return False
+    return count > MAX_REDELIVERIES
 
 
 def _event(version: DocumentVersion, business_id: uuid.UUID, status: DocumentStatus, error: str | None = None) -> dict:
@@ -76,6 +99,8 @@ def _set_status(deps: IngestionDeps, version_id: uuid.UUID, status: DocumentStat
         document = session.get(Document, version.document_id)
         version.status = status
         version.error = error
+        if status == DocumentStatus.processing:
+            version.processing_started_at = datetime.now(UTC)
         if status == DocumentStatus.failed:
             version.processed_at = datetime.now(UTC)
         event = _event(version, document.business_id, status, error)
@@ -165,6 +190,11 @@ MAX_RETRIES = 3
 
 @celery_app.task(bind=True, name="ingestion.ingest_document_version", max_retries=MAX_RETRIES)
 def ingest_document_version(self, version_id: str) -> str:
+    redelivered = bool((self.request.delivery_info or {}).get("redelivered"))
+    if redelivery_exhausted(default_deps(), version_id, redelivered):
+        logger.error("Ingestion of %s crashed repeatedly; giving up", version_id)
+        fail_version(version_id, "Processing crashed repeatedly; the file may be too large or corrupt")
+        return "failed"
     try:
         return run_ingestion(version_id)
     except PermanentIngestionError as exc:

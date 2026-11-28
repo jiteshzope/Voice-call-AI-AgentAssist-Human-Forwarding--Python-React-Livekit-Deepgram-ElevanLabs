@@ -1,4 +1,4 @@
-"""call hardening: active-call index, status check, partial outbox index
+"""call hardening: active-call index, status check, partial outbox index, processing_started_at
 
 Revision ID: 0007
 Revises: 0006
@@ -40,9 +40,12 @@ def upgrade() -> None:
         postgresql_where=sa.text("status = 'pending'"),
     )
     op.create_index("ix_outbox_dispatched_at", "outbox", ["dispatched_at"], unique=False)
+    # Lets the dispatcher detect document versions stuck in "processing" after a killed worker.
+    op.add_column("document_versions", sa.Column("processing_started_at", sa.DateTime(timezone=True), nullable=True))
 
 
 def downgrade() -> None:
+    op.drop_column("document_versions", "processing_started_at")
     op.drop_index("ix_outbox_dispatched_at", table_name="outbox")
     op.drop_index("ix_outbox_pending", table_name="outbox")
     op.create_index("ix_outbox_pending", "outbox", ["status", "available_at"], unique=False)

@@ -11,6 +11,10 @@ from celery import Celery
 from app.config import get_settings
 
 INGESTION_QUEUE = "ingestion"
+TASK_TIME_LIMIT_S = 1800
+# Must exceed the longest task (hard time limit) plus the longest retry countdown; otherwise the Redis transport
+# redelivers a task that is still running. A killed worker's task reappears after this delay.
+VISIBILITY_TIMEOUT_S = 3600
 
 settings = get_settings()
 
@@ -23,11 +27,21 @@ celery_app.conf.update(
     # Acknowledge only after the task finishes so a crashed worker's job is redelivered.
     task_acks_late=True,
     task_reject_on_worker_lost=True,
+    # With late acks a task running during a broker outage would otherwise be delivered twice (once by the
+    # original worker that finishes it, once by redelivery); cancel it so the redelivery is the only run.
+    worker_cancel_long_running_tasks_on_connection_loss=True,
     worker_prefetch_multiplier=1,
-    # Must exceed the longest ingestion; otherwise Redis redelivers a still-running task.
-    broker_transport_options={"visibility_timeout": 3600},
+    broker_transport_options={
+        "visibility_timeout": VISIBILITY_TIMEOUT_S,
+        "socket_timeout": 30,
+        "socket_connect_timeout": 5,
+        "socket_keepalive": True,
+        "retry_on_timeout": True,
+        "health_check_interval": 30,
+    },
     broker_connection_retry_on_startup=True,
-    task_time_limit=1800,
+    broker_connection_max_retries=None,  # keep reconnecting forever instead of exiting the worker
+    task_time_limit=TASK_TIME_LIMIT_S,
     task_soft_time_limit=1500,
 )
 

@@ -73,6 +73,8 @@ class DocumentVersion(Base, TimestampMixin):
     error: Mapped[str | None] = mapped_column(Text)
     chunk_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     embedding_model: Mapped[str | None] = mapped_column(String(100))
+    # When the worker last started processing this version; lets the dispatcher spot versions stuck in "processing".
+    processing_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     document: Mapped[Document] = relationship(back_populates="versions", foreign_keys=[document_id])

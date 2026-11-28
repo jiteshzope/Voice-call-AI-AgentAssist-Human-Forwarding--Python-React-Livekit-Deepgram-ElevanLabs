@@ -223,3 +223,64 @@ async def test_celery_task_retries_then_fails(client, engine, monkeypatch) -> No
     version = _version(engine, doc["id"])
     assert version.status == DocumentStatus.failed
     assert "Gave up after 3 retries" in version.error
+
+
+async def test_dispatcher_housekeeping_purges_old_rows_and_fails_stuck_versions(client, engine) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app.workers.dispatcher import fail_stuck_processing, purge_dispatched
+
+    recent = await _upload(client, "recent.md", b"# Recent\nstill processing")
+    stuck = await _upload(client, "stuck.md", b"# Stuck\nworker died")
+    recent_v, stuck_v = _version(engine, recent["id"]), _version(engine, stuck["id"])
+    long_ago = datetime.now(UTC) - timedelta(hours=3)
+    with Session(engine) as session, session.begin():
+        session.execute(sa.update(DocumentVersion).where(DocumentVersion.id.in_([recent_v.id, stuck_v.id]))
+                        .values(status=DocumentStatus.processing, processing_started_at=datetime.now(UTC)))
+        session.execute(sa.update(DocumentVersion).where(DocumentVersion.id == stuck_v.id)
+                        .values(processing_started_at=long_ago))
+        session.execute(sa.update(OutboxEvent).where(OutboxEvent.aggregate_id == stuck_v.id)
+                        .values(status=OutboxStatus.dispatched, dispatched_at=datetime.now(UTC) - timedelta(days=30)))
+        session.execute(sa.update(OutboxEvent).where(OutboxEvent.aggregate_id == recent_v.id)
+                        .values(status=OutboxStatus.dispatched, dispatched_at=datetime.now(UTC)))
+
+    recorder = Recorder()
+    assert fail_stuck_processing(engine, recorder) == 1
+    assert _version(engine, stuck["id"]).status == DocumentStatus.failed
+    assert "upload the file again" in _version(engine, stuck["id"]).error
+    assert _version(engine, recent["id"]).status == DocumentStatus.processing
+    assert recorder.statuses(stuck["id"]) == ["failed"] and recorder.statuses(recent["id"]) == []
+
+    assert purge_dispatched(engine, retention_days=7) >= 1
+    with Session(engine) as session:
+        remaining = session.scalars(sa.select(OutboxEvent.aggregate_id)
+                                    .where(OutboxEvent.aggregate_id.in_([recent_v.id, stuck_v.id]))).all()
+    assert remaining == [recent_v.id]
+
+
+async def test_run_ingestion_records_processing_start(client, engine) -> None:
+    doc = await _upload(client, "timed.md", b"# Timed\nbody text")
+    version = _version(engine, doc["id"])
+    assert version.processing_started_at is None
+    assert run_ingestion(str(version.id), _deps(engine, Recorder())) == "ready"
+    assert _version(engine, doc["id"]).processing_started_at is not None
+
+
+def test_redelivery_guard_gives_up_after_repeated_crashes(engine) -> None:
+    from app.redis_client import make_sync_redis
+
+    redis_client = make_sync_redis(get_settings().redis_url)
+    deps = IngestionDeps(engine=engine, storage=S3Storage(get_settings()), embedder=MockEmbedder(),
+                         publish=lambda *_: None, redis=redis_client)
+    vid = str(uuid.uuid4())
+    try:
+        assert ingestion.redelivery_exhausted(deps, vid, redelivered=False) is False
+        assert ingestion.redelivery_exhausted(deps, vid, redelivered=True) is False  # first redelivery: retry
+        assert ingestion.redelivery_exhausted(deps, vid, redelivered=True) is False
+        assert ingestion.redelivery_exhausted(deps, vid, redelivered=True) is True  # third: poisonous document
+        assert redis_client.ttl(f"ingest:redelivered:{vid}") > 0
+        no_redis = IngestionDeps(engine=engine, storage=deps.storage, embedder=deps.embedder, publish=deps.publish)
+        assert ingestion.redelivery_exhausted(no_redis, vid, redelivered=True) is False
+    finally:
+        redis_client.delete(f"ingest:redelivered:{vid}")
+        redis_client.close()
