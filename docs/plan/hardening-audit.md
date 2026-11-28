@@ -97,8 +97,9 @@ Status legend: `[ ]` open · `[x]` fixed and verified · `[-]` deliberately not 
 - [x] **D2 Outbox purge**: dispatcher deletes `dispatched` rows older than 7 days (keeps `failed`).
 - [x] **D3 Stuck `processing` versions** (worker SIGKILL, 1 h visibility timeout): dispatcher marks versions in
   `processing` longer than 2 × task time limit as failed with a clear message and publishes the status.
-- [-] **D4 Document versioning / delete endpoints** (ChatGPT D1/D2): product features, not robustness fixes; out of
-  scope for this pass (noted for the user).
+- [x] **D4 Document delete endpoint** (ChatGPT D2), added 2026-11-28 on request: `DELETE /api/business/documents/{id}`
+  cascades in one transaction and purges S3 through the outbox (retried); UI button with confirmation; in-flight
+  ingestion of a deleted version stops quietly. Document *versioning* (ChatGPT D1) remains out of scope.
 
 ## 7. Celery / kombu
 
@@ -109,9 +110,9 @@ Status legend: `[ ]` open · `[x]` fixed and verified · `[-]` deliberately not 
 
 ## 8. Performance (small, safe)
 
-- [-] **P1** Hybrid retrieval: run semantic and keyword queries concurrently (ChatGPT G2). Kept sequential: both
-  queries share one AsyncSession, which cannot run two statements at once; splitting sessions would cost a second
-  pooled connection per search for a saving of a few milliseconds on an indexed query.
+- [x] **P1** Hybrid retrieval runs concurrently (ChatGPT G2), added 2026-11-28 on request: the keyword search runs on the
+  caller's session while the embedding call + vector search run on a second session from the same engine; latency
+  is max(embed + vector, keyword) instead of the sum.
 - [-] **P2** Voice latency tuning (ChatGPT G1): behaviour change needing live tests; not part of this pass.
 
 ## Verification plan
