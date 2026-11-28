@@ -60,9 +60,20 @@ async def _reap_stale_calls(app: FastAPI) -> None:
             logger.exception("Stale-call reaper iteration failed")
 
 
+def _configure_logging() -> None:
+    """uvicorn only configures its own loggers; without a root handler the app's INFO lines (webhook outcomes,
+    reaper actions, process start) never reach the deployment logs, only warnings do."""
+    root = logging.getLogger()
+    if not root.handlers:
+        logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(name)s: %(message)s")
+    logging.getLogger("app").setLevel(logging.INFO)
+    logging.getLogger("voiceai").setLevel(logging.INFO)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     settings.assert_production_ready()
+    _configure_logging()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
