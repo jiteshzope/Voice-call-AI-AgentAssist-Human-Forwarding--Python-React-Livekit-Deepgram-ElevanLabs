@@ -163,3 +163,38 @@ async def test_search_endpoints_authorization(client_module, corpus) -> None:
 
     r = await client.post("/api/business/knowledge/search", json={"query": "x"}, headers=auth(corpus["token"]))
     assert r.status_code == 422
+
+
+async def test_keyword_search_runs_while_the_embedding_is_fetched(app, corpus, monkeypatch) -> None:
+    """Hybrid retrieval overlaps the two retrievers: the keyword query must start before the embedding call returns,
+    and the fused result must be identical to the sequential one."""
+    import asyncio
+    import time
+
+    from app.rag import retrieval
+
+    marks: dict[str, float] = {}
+
+    class SlowEmbedder(MockEmbedder):
+        async def aembed_texts(self, texts):
+            await asyncio.sleep(0.4)
+            marks["embedded"] = time.monotonic()
+            return self.embed_texts(texts)
+
+    original_keyword = retrieval._keyword
+
+    async def timed_keyword(*args, **kwargs):
+        marks["keyword_started"] = time.monotonic()
+        return await original_keyword(*args, **kwargs)
+
+    monkeypatch.setattr(retrieval, "_keyword", timed_keyword)
+    question = "How much is the emergency call-out fee?"
+    async with app.state.sessionmaker() as session:
+        started = time.monotonic()
+        concurrent = await search(session, SlowEmbedder(), MockLLM(), uuid.UUID(corpus["business_id"]), question, top_k=3)
+        elapsed = time.monotonic() - started
+    assert marks["keyword_started"] < marks["embedded"]
+    assert elapsed < 0.4 + 1.0  # not embed + keyword + vector in sequence on a slow machine, just a sanity bound
+    async with app.state.sessionmaker() as session:
+        sequential = await search(session, MockEmbedder(), MockLLM(), uuid.UUID(corpus["business_id"]), question, top_k=3)
+    assert [p.chunk_id for p in concurrent.passages] == [p.chunk_id for p in sequential.passages]

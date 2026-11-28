@@ -5,6 +5,7 @@ ready version of each document embedded with the configured model.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import uuid
@@ -114,6 +115,26 @@ async def _keyword(session: AsyncSession, business_id, model: str, text: str) ->
     return list(rows)
 
 
+async def _retrieve_concurrently(
+    session: AsyncSession, embedder: Embedder, business_id, model: str, query: str
+) -> tuple[list[uuid.UUID], list[uuid.UUID]]:
+    """Run the two retrievers at the same time. The keyword search needs no embedding, so it runs on the caller's
+    session while the embedding API call and the vector search run on a second session from the same engine (one
+    AsyncSession cannot execute two statements at once). The overall latency is max(embed + vector, keyword)
+    instead of their sum, which matters most for the voice agent."""
+
+    async def semantic() -> list[uuid.UUID]:
+        query_vector = (await embedder.aembed_texts([query]))[0]
+        if session.bind is None:  # bound through a binds map: fall back to the shared session, sequentially
+            return await _semantic(session, business_id, model, query_vector)
+        async with AsyncSession(session.bind, expire_on_commit=False) as other:
+            return await _semantic(other, business_id, model, query_vector)
+
+    if session.bind is None:
+        return await semantic(), await _keyword(session, business_id, model, query)
+    return await asyncio.gather(semantic(), _keyword(session, business_id, model, query))
+
+
 async def _load(session: AsyncSession, ids: list[uuid.UUID]) -> dict[uuid.UUID, _Candidate]:
     if not ids:
         return {}
@@ -189,12 +210,9 @@ async def search(
     answer: bool = False,
 ) -> SearchResult:
     query = " ".join(query.split())
-    query_vector = (await embedder.aembed_texts([query]))[0]
     model = embedder.model_name
-    rankings = {
-        "vector": await _semantic(session, business_id, model, query_vector),
-        "keyword": await _keyword(session, business_id, model, query),
-    }
+    vector_ids, keyword_ids = await _retrieve_concurrently(session, embedder, business_id, model, query)
+    rankings = {"vector": vector_ids, "keyword": keyword_ids}
     fused = rrf_fuse(rankings)
     keep = max(top_k * 2, 10)
     ordered = sorted(fused, key=lambda cid: fused[cid][0], reverse=True)[:keep]
