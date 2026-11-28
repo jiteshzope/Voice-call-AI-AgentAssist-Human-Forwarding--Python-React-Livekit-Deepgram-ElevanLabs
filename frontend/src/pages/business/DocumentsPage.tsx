@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { ApiError, apiFetch } from "../../lib/api";
 import { useRealtimeEvent } from "../../realtime/useRealtimeEvent";
 
@@ -62,6 +63,7 @@ export function DocumentStatusBadge({ doc }: { doc: Pick<DocumentItem, "status" 
 interface Props {
   /** API base for listing/downloading, e.g. /api/business/documents */
   basePath?: string;
+  /** Owners upload and delete; receptionists only read. */
   canUpload?: boolean;
 }
 
@@ -70,7 +72,10 @@ export function DocumentsPage({ basePath = "/api/business/documents", canUpload 
   const [file, setFile] = useState<File | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [toDelete, setToDelete] = useState<DocumentItem | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const canDelete = canUpload;
 
   const reload = useCallback(async () => {
     try {
@@ -100,6 +105,32 @@ export function DocumentsPage({ basePath = "/api/business/documents", canUpload 
       ) ?? current,
     );
   });
+
+  // Deleted elsewhere (another tab, or this one): drop the row without a reload.
+  useRealtimeEvent("document.deleted", (event) => {
+    setDocs((current) => current?.filter((d) => d.id !== event.document_id) ?? current);
+  });
+
+  async function confirmDelete() {
+    if (!toDelete) return;
+    const doc = toDelete;
+    setError(null);
+    setDeleting(true);
+    try {
+      await apiFetch(`${basePath}/${doc.id}`, { method: "DELETE" });
+      setDocs((current) => current?.filter((d) => d.id !== doc.id) ?? current);
+      setToDelete(null);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        setDocs((current) => current?.filter((d) => d.id !== doc.id) ?? current); // already gone
+        setToDelete(null);
+      } else {
+        setError(err instanceof ApiError ? err.message : "Delete failed");
+      }
+    } finally {
+      setDeleting(false);
+    }
+  }
 
   async function upload(event: FormEvent) {
     event.preventDefault();
@@ -177,18 +208,23 @@ export function DocumentsPage({ basePath = "/api/business/documents", canUpload 
               <th className="px-4 py-3">Size</th>
               <th className="px-4 py-3">Uploaded</th>
               <th className="px-4 py-3">Status</th>
+              {canDelete && (
+                <th className="px-4 py-3">
+                  <span className="sr-only">Actions</span>
+                </th>
+              )}
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
             {docs === null ? (
               <tr>
-                <td className="px-4 py-6 text-slate-500" colSpan={4}>
+                <td className="px-4 py-6 text-slate-500" colSpan={canDelete ? 5 : 4}>
                   Loading…
                 </td>
               </tr>
             ) : docs.length === 0 ? (
               <tr>
-                <td className="px-4 py-6 text-center text-slate-500" colSpan={4}>
+                <td className="px-4 py-6 text-center text-slate-500" colSpan={canDelete ? 5 : 4}>
                   No documents uploaded yet.
                 </td>
               </tr>
@@ -211,12 +247,39 @@ export function DocumentsPage({ basePath = "/api/business/documents", canUpload 
                     <DocumentStatusBadge doc={doc} />
                     {doc.status === "failed" && doc.error && <div className="mt-1 text-xs text-rose-600">{doc.error}</div>}
                   </td>
+                  {canDelete && (
+                    <td className="px-4 py-3 text-right">
+                      <button
+                        type="button"
+                        className="text-sm font-medium text-rose-700 hover:underline"
+                        onClick={() => setToDelete(doc)}
+                        aria-label={`Delete ${doc.filename}`}
+                      >
+                        Delete
+                      </button>
+                    </td>
+                  )}
                 </tr>
               ))
             )}
           </tbody>
         </table>
       </div>
+
+      <ConfirmDialog
+        open={toDelete !== null}
+        title="Delete this document?"
+        message={
+          toDelete
+            ? `"${toDelete.filename}" will be removed from the knowledge base. The AI assistant and receptionists will no longer find answers in it.`
+            : undefined
+        }
+        confirmLabel={deleting ? "Deleting…" : "Delete"}
+        cancelLabel="Keep"
+        danger
+        onConfirm={() => void confirmDelete()}
+        onCancel={() => setToDelete(null)}
+      />
     </div>
   );
 }

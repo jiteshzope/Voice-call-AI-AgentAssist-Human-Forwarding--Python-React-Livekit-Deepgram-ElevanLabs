@@ -27,11 +27,23 @@ test("owner uploads a document, sees it listed and downloads it", async ({ page 
   await expect(row.getByTestId("doc-status")).toHaveText(/Uploaded|Queued|Processing|Ready/);
 
   const downloadPromise = page.waitForEvent("download");
-  await row.getByRole("button", { name: filename }).click();
+  await row.getByRole("button", { name: filename, exact: true }).click();
   const download = await downloadPromise;
   expect(download.suggestedFilename()).toBe(filename);
   const path = await download.path();
   expect(readFileSync(path!, "utf-8")).toBe(FAQ);
+
+  // Delete with confirmation: the row disappears and stays gone after a reload.
+  await row.getByRole("button", { name: `Delete ${filename}` }).click();
+  await expect(page.getByRole("heading", { name: "Delete this document?" })).toBeVisible();
+  await page.getByRole("button", { name: "Keep" }).click();
+  await expect(row).toBeVisible();
+  await row.getByRole("button", { name: `Delete ${filename}` }).click();
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(row).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Knowledge base" })).toBeVisible();
+  await expect(page.getByTestId(`doc-row-${filename}`)).toHaveCount(0);
 });
 
 test("unsupported files are rejected with a message", async ({ page }) => {
