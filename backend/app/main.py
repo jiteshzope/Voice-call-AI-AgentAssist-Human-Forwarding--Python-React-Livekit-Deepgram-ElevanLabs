@@ -7,7 +7,6 @@ from uuid import uuid4
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from redis.asyncio import Redis
 
 from app.api import (
     admin,
@@ -28,6 +27,7 @@ from app.db import create_engine_for, create_sessionmaker
 from app.errors import install_error_handlers
 from app.realtime import gateway
 from app.realtime.registry import ConnectionRegistry
+from app.redis_client import make_async_redis
 from app.services.calls import reap_stale_calls
 from app.services.handoff import HandoffService, call_end_hook
 from app.services.livekit_service import RoomService
@@ -71,9 +71,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.process_id = uuid4().hex
         app.state.engine = create_engine_for(settings)
         app.state.sessionmaker = create_sessionmaker(app.state.engine)
-        app.state.redis = Redis.from_url(
-            settings.redis_url, decode_responses=True, socket_connect_timeout=2, socket_timeout=5
-        )
+        app.state.redis = make_async_redis(settings.redis_url)
         app.state.room_service = RoomService(settings)
         app.state.call_end_hooks = [call_end_hook]  # release the receptionist, notify the voice session
         # Live sockets owned by this process, plus the subscriber relaying Redis pub/sub events to them.

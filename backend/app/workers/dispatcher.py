@@ -13,7 +13,6 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
-import redis
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
@@ -21,6 +20,7 @@ from app.config import get_settings
 from app.db import create_sync_engine_for
 from app.models.knowledge import Document, DocumentStatus, DocumentVersion, OutboxEvent, OutboxStatus
 from app.realtime.channels import publish_business_event_sync
+from app.redis_client import make_sync_redis
 from app.services.documents import INGEST_EVENT
 
 logger = logging.getLogger("voiceai.dispatcher")
@@ -103,7 +103,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     settings = get_settings()  # needs only DATABASE_URL and REDIS_URL: no secrets to check
     engine = create_sync_engine_for(settings)
-    redis_client = redis.Redis.from_url(settings.redis_url, decode_responses=True)
+    redis_client = make_sync_redis(settings.redis_url)
 
     def publish(business_id: str, payload: dict) -> None:
         publish_business_event_sync(redis_client, business_id, payload)

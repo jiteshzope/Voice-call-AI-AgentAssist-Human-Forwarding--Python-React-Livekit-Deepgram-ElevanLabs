@@ -31,9 +31,9 @@ from livekit.agents.voice import room_io
 
 # Plugins must be imported (registered) on the main thread at module import, not lazily inside job threads.
 from livekit.plugins import deepgram, elevenlabs, openai, silero
-from redis.asyncio import Redis
 
 from app.config import VOICE_NEEDS, Settings, get_settings
+from app.redis_client import make_async_redis
 from app.services.livekit_service import customer_identity
 from app.workers.voice_agent.api_client import InternalApi, InternalApiError
 from app.workers.voice_agent.control import ControlCallbacks, run_call_control
@@ -192,13 +192,11 @@ class TranscriptRecorder:
         while True:
             seq, speaker, text, language = await self._queue.get()
             try:
-                for attempt in range(3):
-                    try:
-                        await self.api.add_transcript(self.call_id, seq, speaker, text, language)
-                        break
-                    except InternalApiError as exc:
-                        logger.warning("transcript post failed (attempt %d): %s", attempt + 1, exc)
-                        await asyncio.sleep(0.5 * (attempt + 1))
+                await self.api.add_transcript(self.call_id, seq, speaker, text, language)  # retried by the client
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # one lost line must not stop the drain for the rest of the call
+                logger.warning("transcript line %d dropped: %s", seq, exc)
             finally:
                 self._queue.task_done()
 
@@ -248,15 +246,47 @@ async def entrypoint(ctx: JobContext) -> None:
 
     voice_session_id = uuid.uuid4().hex
     api = InternalApi(settings.internal_api_base_url, settings.secret("internal_api_token") or "")
-    redis = Redis.from_url(settings.redis_url, decode_responses=True)
+    redis = make_async_redis(settings.redis_url)
+    background: set[asyncio.Task] = set()  # keep references: a garbage-collected task silently disappears
+    control_task: asyncio.Task | None = None
+    recorder: TranscriptRecorder | None = None
+
+    def spawn(coro, name: str) -> asyncio.Task:
+        task = asyncio.create_task(coro, name=name)
+        background.add(task)
+
+        def done(t: asyncio.Task) -> None:
+            background.discard(t)
+            if not t.cancelled() and t.exception() is not None:
+                logger.error("Call %s: background task %s failed", call_id, name, exc_info=t.exception())
+
+        task.add_done_callback(done)
+        return task
 
     async def cleanup(*_args) -> None:
+        for task in (control_task, *background):
+            if task is not None and not task.done():
+                task.cancel()
+        if recorder is not None:
+            await recorder.flush()
         await api.aclose()
         await redis.aclose()
 
     ctx.add_shutdown_callback(cleanup)
 
-    context = await api.context(call_id)
+    async def abort(reason: str) -> None:
+        """Startup failed: never leave the caller ringing into silence. Best effort, then leave the room."""
+        logger.error("Call %s: aborting the AI session (%s)", call_id, reason)
+        with contextlib.suppress(Exception):
+            await api.end_call(call_id, reason)
+        ctx.shutdown(reason=reason)
+
+    try:
+        context = await api.context(call_id)
+    except InternalApiError as exc:
+        logger.error("Call %s: cannot load call context: %s", call_id, exc)
+        await abort("agent_startup_failed")
+        return
     tools = ReceptionistTools(api, call_id, context["business"]["id"])
     await ctx.connect()
 
@@ -301,7 +331,7 @@ async def entrypoint(ctx: JobContext) -> None:
             await recorder.flush()
             ctx.shutdown(reason="customer_disconnected")
 
-        asyncio.create_task(_end())
+        spawn(_end(), "end-on-customer-disconnect")
 
     ctx.room.on("participant_disconnected", on_participant_disconnected)
 
@@ -318,13 +348,27 @@ async def entrypoint(ctx: JobContext) -> None:
         if task.cancelled():
             return
         if task.exception() is not None:
-            logger.error("Call control failed", exc_info=task.exception())
+            # Supervision is gone: better to drop the call than to keep an unsupervised AI on the line.
+            logger.error("Call %s: control loop failed; leaving the call", call_id, exc_info=task.exception())
+            spawn(abort("agent_control_failed"), "abort-on-control-failure")
             return
-        if task.result() == "handed_off":
+        outcome = task.result()
+        if outcome == "handed_off":
             ctx.shutdown(reason="handed_off")  # the agent leaves; caller and receptionist stay in the room
+        elif outcome in ("superseded", "lost"):
+            # Another session owns the call, or its routing record is gone: this AI must not keep talking.
+            logger.warning("Call %s: control loop ended with %s; leaving the room", call_id, outcome)
+            spawn(call_ended(outcome), f"shutdown-on-{outcome}")
 
     control_task.add_done_callback(on_control_done)
-    await asyncio.wait_for(registered.wait(), timeout=10)
+    try:
+        await asyncio.wait_for(registered.wait(), timeout=10)
+    except TimeoutError:
+        control_task.cancel()
+        await abort("agent_startup_failed")
+        return
+    if control_task.done():  # registration raised (e.g. the call already ended): on_control_done handles it
+        return
 
     await session.start(
         agent=ReceptionistAgent(

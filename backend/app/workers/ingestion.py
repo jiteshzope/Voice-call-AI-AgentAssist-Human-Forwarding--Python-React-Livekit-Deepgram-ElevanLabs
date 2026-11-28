@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
 
-import redis
 import sqlalchemy as sa
 from botocore.exceptions import BotoCoreError, ClientError
 from sqlalchemy.orm import Session
@@ -22,6 +21,7 @@ from app.rag.chunking import chunk_sections
 from app.rag.embeddings import Embedder, TransientEmbeddingError, get_embedder
 from app.rag.extract import ExtractionError, extract
 from app.realtime.channels import publish_business_event_sync
+from app.redis_client import make_sync_redis
 from app.services.storage import S3Storage
 from app.workers.celery_app import celery_app
 
@@ -47,7 +47,7 @@ class IngestionDeps:
 @lru_cache(maxsize=1)
 def default_deps() -> IngestionDeps:
     settings: Settings = get_settings()
-    redis_client = redis.Redis.from_url(settings.redis_url, decode_responses=True)
+    redis_client = make_sync_redis(settings.redis_url)
     return IngestionDeps(
         engine=create_sync_engine_for(settings),
         storage=S3Storage(settings),

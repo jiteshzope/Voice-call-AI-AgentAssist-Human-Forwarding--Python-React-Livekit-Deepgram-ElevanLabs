@@ -64,17 +64,17 @@ Status legend: `[ ]` open · `[x]` fixed and verified · `[-]` deliberately not 
 
 ## 4. Voice worker robustness
 
-- [ ] **V1 Startup failures** (`api.context`, `worker_ready` timeout) currently raise and leave the caller in
+- [x] **V1 Startup failures** (`api.context`, `worker_ready` timeout) currently raise and leave the caller in
   silence. Wrap: best-effort `end_call("agent_startup_failed")`, `ctx.shutdown()`.
-- [ ] **V2 `superseded` result is ignored** → old session keeps talking. Shut the job down.
-- [ ] **V3 Control loop has no Redis/API retry**: one Redis hiccup kills supervision. Retry with backoff; after
+- [x] **V2 `superseded` result is ignored** → old session keeps talking. Shut the job down.
+- [x] **V3 Control loop has no Redis/API retry**: one Redis hiccup kills supervision. Retry with backoff; after
   repeated failures end gracefully. `ai_stopped` retried (then shutdown anyway; H3 covers the rest).
-- [ ] **V4 Fire-and-forget tasks** (`_end`, transcript drain) lack references/exception handling; drain dies on a
+- [x] **V4 Fire-and-forget tasks** (`_end`, transcript drain) lack references/exception handling; drain dies on a
   non-`InternalApiError`. Keep references, log, keep draining.
-- [ ] **V5 Shutdown callback** does not cancel the control task or the recorder → errors against closed clients.
-- [ ] **V6 Redis client in the job has no socket timeouts/health check.** Add timeouts, `health_check_interval`,
+- [x] **V5 Shutdown callback** does not cancel the control task or the recorder → errors against closed clients.
+- [x] **V6 Redis client in the job has no socket timeouts/health check.** Add timeouts, `health_check_interval`,
   retry policy. Same for the API's shared client and the sync clients (dispatcher, ingestion).
-- [ ] **V7 `InternalApi` retries** for idempotent calls (connection errors / 5xx) with small backoff.
+- [x] **V7 `InternalApi` retries** for idempotent calls (connection errors / 5xx) with small backoff.
 
 ## 5. Redis practice
 

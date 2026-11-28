@@ -220,3 +220,57 @@ async def test_sweeper_ignores_stale_members(env) -> None:
                                             "bogus|x|y": time.time() - 5})
     await asyncio.sleep(2.5)  # the per-process sweeper runs every second
     assert await env["redis"].zcard(DEADLINES_KEY) == 0
+
+
+async def test_control_loop_reports_handoff_failure_from_the_hash_and_stops_when_superseded(env, app) -> None:
+    """A lost pub/sub message cannot hide a failed handoff; a newer voice session evicts the old one."""
+    import httpx
+
+    from app.workers.voice_agent.api_client import InternalApi
+    from app.workers.voice_agent.control import ControlCallbacks, run_call_control
+
+    client = env["client"]
+    r = await client.post("/api/calls/start", json={"customerPhoneNumber": "+494066969103",
+                                                    "businessPhoneNumber": "+493023125100"})
+    call_id = r.json()["callId"]
+    vs = uuid.uuid4().hex
+    api = InternalApi("http://testserver", "test-internal-token", transport=httpx.ASGITransport(app=app))
+    failures: list[dict] = []
+
+    async def handoff_failed(event):
+        failures.append(event)
+
+    async def noop(*_):
+        return None
+
+    registered = asyncio.Event()
+    control = asyncio.create_task(run_call_control(
+        env["redis"], api, call_id, vs,
+        ControlCallbacks(hand_over=noop, handoff_failed=handoff_failed, call_ended=noop), registered=registered,
+    ))
+    try:
+        await asyncio.wait_for(registered.wait(), 5)
+        # The only Hindi speaker declines: the API records the failure in the hash as well as publishing it.
+        await online(env, "ravi")
+        offer = await request(env, call_id, "hi")
+        app.state.drop_ready_publish = True  # irrelevant here, but proves nothing depends on the publish
+        r = await client.post(f"/api/calls/{call_id}/decline", json={"handoff_id": offer["handoff_id"]},
+                              headers=auth(env["ids"]["ravi"][1]))
+        assert r.json() == {"declined": True}
+        for _ in range(60):
+            if failures:
+                break
+            await asyncio.sleep(0.1)
+        assert [f["reason"] for f in failures] == ["none_online_for_language"]
+        await asyncio.sleep(2.5)  # several reconcile rounds later it is still reported exactly once
+        assert len(failures) == 1
+
+        # A second voice session registers for the same call: the first loop must stop.
+        r = await client.post(f"/internal/calls/{call_id}/worker-ready", json={"voice_session_id": uuid.uuid4().hex},
+                              headers=INTERNAL)
+        assert r.status_code == 200
+        assert await asyncio.wait_for(control, timeout=5) == "superseded"
+    finally:
+        if not control.done():
+            control.cancel()
+        await api.aclose()
