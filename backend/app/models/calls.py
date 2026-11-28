@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, Uuid
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, Uuid, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -26,7 +26,15 @@ class Call(Base, TimestampMixin):
     """Durable record of a (simulated) phone call. Live routing state is mirrored in Redis `call:{id}`."""
 
     __tablename__ = "calls"
-    __table_args__ = (Index("ix_calls_business_started", "business_id", "started_at"),)
+    __table_args__ = (
+        Index("ix_calls_business_started", "business_id", "started_at"),
+        # Running calls only (the stale-call reaper's scan); stays small however long the history grows.
+        Index("ix_calls_active", "started_at", postgresql_where=text("status <> 'ended'")),
+        CheckConstraint(
+            "status IN ('initiated','ai_active','offered','joining','human_connecting','human_active','ended')",
+            name="status_known",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     business_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("businesses.id", ondelete="CASCADE"))

@@ -5,6 +5,13 @@ idempotent and racing processes cannot double-assign. Postgres keeps the durable
 
 States: initiated → ai_active → offered → joining → human_connecting → human_active → ended
         offered/joining → ai_active on decline, timeout or failure.
+
+Every waiting state has a deadline in the `handoff:deadlines` sorted set (written atomically with the transition that
+starts the wait), so a crashed process can never leave a call waiting forever:
+  offer   — the receptionist did not answer the ring            → next receptionist
+  join    — accepted, but never arrived in the LiveKit room      → next receptionist
+  aistop  — receptionist is in the room, the AI did not confirm  → force human_active (the AI job is presumed dead)
+  rejoin  — a participant dropped out of the room (webhook)      → end the call unless they are back (grace period)
 """
 
 from __future__ import annotations
@@ -31,6 +38,20 @@ logger = logging.getLogger(__name__)
 
 DEADLINES_KEY = "handoff:deadlines"
 BUSY_SAFETY_TTL_S = 4 * 3600
+AI_STOP_TIMEOUT_S = 15  # receptionist is in the room; the AI must confirm it stopped within this time
+ACTIVE_HUMAN_STATES = (CallState.joining.value, CallState.human_connecting.value, CallState.human_active.value)
+AI_PHASE_STATES = (
+    CallState.initiated.value,
+    CallState.ai_active.value,
+    CallState.offered.value,
+    CallState.joining.value,
+)
+
+KIND_OFFER = "offer"
+KIND_JOIN = "join"
+KIND_AI_STOP = "aistop"
+KIND_REJOIN_RECEPTIONIST = "rejoin-receptionist"
+KIND_REJOIN_AGENT = "rejoin-agent"
 
 
 def tried_key(call_id: str) -> str:
@@ -41,7 +62,19 @@ def busy_value(call_id: str, handoff_id: str) -> str:
     return f"{call_id}:{handoff_id}"
 
 
-# KEYS: presence, busy, call   ARGV: receptionist_id, handoff_id, deadline, busy_value, busy_ttl
+def deadline_member(kind: str, call_id: str, handoff_id: str | None) -> str:
+    return f"{kind}|{call_id}|{handoff_id or '-'}"
+
+
+def parse_deadline_member(member: str) -> tuple[str, str, str | None]:
+    kind, call_id, handoff_id = member.split("|", 2)
+    return kind, call_id, None if handoff_id == "-" else handoff_id
+
+
+# KEYS: presence, busy, call, deadlines
+# ARGV: receptionist_id, handoff_id, deadline, busy_value, busy_ttl, deadline_member
+# The deadline is registered in the same script as the claim, so a crash right after claiming cannot leave the
+# receptionist reserved and the call "offered" forever.
 CLAIM = """
 if redis.call('HGET', KEYS[3], 'state') ~= 'ai_active' then return false end
 local presence = redis.call('GET', KEYS[1])
@@ -50,10 +83,12 @@ if redis.call('EXISTS', KEYS[2]) == 1 then return false end
 redis.call('SET', KEYS[2], ARGV[4], 'EX', ARGV[5])
 redis.call('HSET', KEYS[3], 'state', 'offered', 'receptionist_id', ARGV[1], 'handoff_id', ARGV[2],
            'offer_deadline', ARGV[3])
+redis.call('ZADD', KEYS[4], ARGV[3], ARGV[6])
 return presence
 """
 
-# Generic guarded transition. KEYS: call  ARGV: from_state, to_state, receptionist_id, handoff_id
+# Generic guarded transition that also swaps the deadline it waits on.
+# KEYS: call, deadlines  ARGV: from_state, to_state, receptionist_id, handoff_id, old_member, new_member, new_score
 # Returns 1 = transitioned, 2 = already in to_state (idempotent retry), 0 = rejected.
 TRANSITION = """
 local state = redis.call('HGET', KEYS[1], 'state')
@@ -62,10 +97,12 @@ if redis.call('HGET', KEYS[1], 'handoff_id') ~= ARGV[4] then return 0 end
 if state == ARGV[2] then return 2 end
 if state ~= ARGV[1] then return 0 end
 redis.call('HSET', KEYS[1], 'state', ARGV[2])
+redis.call('ZREM', KEYS[2], ARGV[5])
+if ARGV[6] ~= '' then redis.call('ZADD', KEYS[2], ARGV[7], ARGV[6]) end
 return 1
 """
 
-# KEYS: call  ARGV: voice_session_id, handoff_id
+# KEYS: call, deadlines  ARGV: voice_session_id, handoff_id, aistop_member
 AI_STOPPED = """
 local state = redis.call('HGET', KEYS[1], 'state')
 if redis.call('HGET', KEYS[1], 'voice_session_id') ~= ARGV[1] then return 0 end
@@ -73,11 +110,24 @@ if redis.call('HGET', KEYS[1], 'handoff_id') ~= ARGV[2] then return 0 end
 if state == 'human_active' then return 2 end
 if state ~= 'human_connecting' then return 0 end
 redis.call('HSET', KEYS[1], 'state', 'human_active')
+redis.call('ZREM', KEYS[2], ARGV[3])
+return 1
+"""
+
+# Same transition without the voice-session check: used when the AI job is known/presumed gone.
+# KEYS: call, deadlines  ARGV: handoff_id, aistop_member
+FORCE_HUMAN_ACTIVE = """
+local state = redis.call('HGET', KEYS[1], 'state')
+if redis.call('HGET', KEYS[1], 'handoff_id') ~= ARGV[1] then return 0 end
+if state == 'human_active' then return 2 end
+if state ~= 'human_connecting' then return 0 end
+redis.call('HSET', KEYS[1], 'state', 'human_active')
+redis.call('ZREM', KEYS[2], ARGV[2])
 return 1
 """
 
 # Return the call to the AI and free the receptionist — only for this exact handoff and allowed states.
-# KEYS: call, busy  ARGV: handoff_id, busy_value, allowed_states (space-separated)
+# KEYS: call, busy, deadlines  ARGV: handoff_id, busy_value, allowed_states (space-separated), member1, member2
 RELEASE = """
 local state = redis.call('HGET', KEYS[1], 'state')
 if redis.call('HGET', KEYS[1], 'handoff_id') ~= ARGV[1] then return 0 end
@@ -85,8 +135,9 @@ local allowed = false
 for s in string.gmatch(ARGV[3], '%S+') do if s == state then allowed = true end end
 if not allowed then return 0 end
 redis.call('HSET', KEYS[1], 'state', 'ai_active')
-redis.call('HDEL', KEYS[1], 'receptionist_id', 'handoff_id', 'offer_deadline')
+redis.call('HDEL', KEYS[1], 'receptionist_id', 'handoff_id', 'offer_deadline', 'receptionist_in_room')
 if redis.call('GET', KEYS[2]) == ARGV[2] then redis.call('DEL', KEYS[2]) end
+redis.call('ZREM', KEYS[3], ARGV[4], ARGV[5])
 return 1
 """
 
@@ -102,6 +153,14 @@ local state = redis.call('HGET', KEYS[1], 'state')
 if not state or state == 'ended' then return 0 end
 redis.call('HSET', KEYS[1], 'voice_session_id', ARGV[1])
 if state == 'initiated' then redis.call('HSET', KEYS[1], 'state', 'ai_active') end
+return 1
+"""
+
+# Record a failed handoff attempt in the hash so the voice session finds out even if the pub/sub message is lost.
+# KEYS: call  ARGV: reason, failed_at
+RECORD_FAILURE = """
+if redis.call('HGET', KEYS[1], 'state') ~= 'ai_active' then return 0 end
+redis.call('HSET', KEYS[1], 'handoff_failed_at', ARGV[2], 'handoff_failure', ARGV[1])
 return 1
 """
 
@@ -129,14 +188,20 @@ class HandoffService:
 
     # ---------- helpers ----------
 
-    async def _db_update(self, call_id: str, event: str, data: dict | None = None, **fields) -> None:
+    async def _db_update(self, call_id: str, event: str | None, data: dict | None = None, **fields) -> None:
+        """Mirror a Redis transition into Postgres. An ended call is never resurrected: Redis decides the live
+        state atomically, so a late mirror of an earlier transition must not undo the terminal status."""
         async with self.state.sessionmaker() as session:
-            call = await session.get(Call, uuid.UUID(call_id))
+            call = await session.get(Call, uuid.UUID(call_id), with_for_update=True)
             if call is None:
                 return
+            if call.status == CallState.ended.value:
+                fields.pop("status", None)
+                fields.pop("assigned_receptionist_id", None)
             for k, v in fields.items():
                 setattr(call, k, v)
-            await record_event(session, call.id, event, data or {})
+            if event is not None:
+                await record_event(session, call.id, event, data or {})
             await session.commit()
 
     async def _candidates(self, business_id: str, language: str | None) -> tuple[list[str], bool]:
@@ -161,13 +226,16 @@ class HandoffService:
         if call.get("voice_session_id"):
             await self.redis.publish(voice_channel(call["voice_session_id"]), json.dumps(payload))
 
+    async def _add_deadline(self, kind: str, call_id: str, handoff_id: str | None, in_seconds: float) -> None:
+        await self.redis.zadd(DEADLINES_KEY, {deadline_member(kind, call_id, handoff_id): time.time() + in_seconds})
+
     # ---------- AI side ----------
 
     async def worker_ready(self, call_id: str, voice_session_id: str) -> bool:
         ok = await self.redis.eval(WORKER_READY, 1, call_key(call_id), voice_session_id)
         if ok:
             async with self.state.sessionmaker() as session:
-                call = await session.get(Call, uuid.UUID(call_id))
+                call = await session.get(Call, uuid.UUID(call_id), with_for_update=True)
                 if call is not None and call.status == CallState.initiated.value:
                     call.status = CallState.ai_active.value
                     call.ai_connected_at = _now()
@@ -183,15 +251,18 @@ class HandoffService:
             return HandoffResult("ended")
         if call.get("state") in ("offered", "joining", "human_connecting", "human_active"):
             return HandoffResult("already_in_progress", receptionist_id=call.get("receptionist_id"))
-        await self.redis.hset(
-            call_key(call_id),
-            mapping={
-                "preferred_language": preferred_language or "",
-                "handoff_reason": reason or "",
-                "customer_concern": customer_concern or "",
-            },
-        )
-        await self.redis.delete(tried_key(call_id))
+        async with self.redis.pipeline(transaction=True) as pipe:
+            pipe.hset(
+                call_key(call_id),
+                mapping={
+                    "preferred_language": preferred_language or "",
+                    "handoff_reason": reason or "",
+                    "customer_concern": customer_concern or "",
+                },
+            )
+            pipe.hdel(call_key(call_id), "handoff_failed_at", "handoff_failure")
+            pipe.delete(tried_key(call_id))
+            await pipe.execute()
         updates: dict[str, Any] = {
             "handoff_reason": reason,
             "customer_concern": customer_concern,
@@ -219,20 +290,21 @@ class HandoffService:
         for receptionist_id in remaining:
             presence_json = await self.redis.eval(
                 CLAIM,
-                3,
+                4,
                 presence_key(receptionist_id),
                 busy_key(receptionist_id),
                 call_key(call_id),
+                DEADLINES_KEY,
                 receptionist_id,
                 handoff_id,
                 f"{deadline:.3f}",
                 busy_value(call_id, handoff_id),
                 BUSY_SAFETY_TTL_S,
+                deadline_member(KIND_OFFER, call_id, handoff_id),
             )
             if not presence_json:
                 continue
             route = json.loads(presence_json)
-            await self.redis.zadd(DEADLINES_KEY, {f"{call_id}|{handoff_id}": deadline})
             payload = {
                 "type": "handoff.offered",
                 "call_id": call_id,
@@ -258,6 +330,8 @@ class HandoffService:
         return HandoffResult("no_receptionist_available", reason=reason)
 
     async def _fail(self, call_id: str, reason: str) -> None:
+        # Stored in the hash first: the voice session's reconcile loop reads it even if the pub/sub message is lost.
+        await self.redis.eval(RECORD_FAILURE, 1, call_key(call_id), reason, f"{time.time():.3f}")
         call = await self.redis.hgetall(call_key(call_id))
         await self._db_update(call_id, "handoff_failed", {"reason": reason}, status=CallState.ai_active.value)
         await self._notify_voice(call, {"type": "handoff.failed", "call_id": call_id, "reason": reason})
@@ -267,16 +341,18 @@ class HandoffService:
     ) -> bool:
         released = await self.redis.eval(
             RELEASE,
-            2,
+            3,
             call_key(call_id),
             busy_key(receptionist_id),
+            DEADLINES_KEY,
             handoff_id,
             busy_value(call_id, handoff_id),
             allowed_states,
+            deadline_member(KIND_OFFER, call_id, handoff_id),
+            deadline_member(KIND_JOIN, call_id, handoff_id),
         )
         if not released:
             return False
-        await self.redis.zrem(DEADLINES_KEY, f"{call_id}|{handoff_id}")
         await self.redis.sadd(tried_key(call_id), receptionist_id)
         await self.redis.expire(tried_key(call_id), 3600)
         await self._db_update(
@@ -306,31 +382,138 @@ class HandoffService:
         # Only an unanswered offer times out; an accepted (joining) one is not taken away.
         return await self._release_and_continue(call_id, handoff_id, call["receptionist_id"], "timeout", "offered")
 
+    async def expire_join(self, call_id: str, handoff_id: str) -> bool:
+        """The receptionist accepted but never arrived in the room: ring the next one."""
+        call = await self.redis.hgetall(call_key(call_id))
+        if call.get("handoff_id") != handoff_id or not call.get("receptionist_id"):
+            return False
+        return await self._release_and_continue(call_id, handoff_id, call["receptionist_id"], "join_timeout", "joining")
+
+    async def force_human_active(self, call_id: str, handoff_id: str, reason: str) -> int:
+        """The receptionist is in the room but the AI never confirmed it stopped (its job is gone or hung): open the
+        line to the human anyway. The receptionist's microphone opens on `call.human_active`."""
+        result = await self.redis.eval(
+            FORCE_HUMAN_ACTIVE,
+            2,
+            call_key(call_id),
+            DEADLINES_KEY,
+            handoff_id,
+            deadline_member(KIND_AI_STOP, call_id, handoff_id),
+        )
+        if result == 1:
+            logger.warning("Call %s forced to human_active (%s)", call_id, reason)
+            call = await self.redis.hgetall(call_key(call_id))
+            await self._db_update(
+                call_id,
+                "human_active",
+                {"receptionist_id": call.get("receptionist_id"), "forced": reason},
+                status=CallState.human_active.value,
+                human_connected_at=_now(),
+            )
+            if call.get("receptionist_id"):
+                await notify_user(
+                    self.redis,
+                    call["receptionist_id"],
+                    {"type": "call.human_active", "call_id": call_id, "handoff_id": handoff_id},
+                )
+        return int(result)
+
+    # ---------- participant departures (LiveKit webhooks) ----------
+
+    async def participant_left(self, call_id: str, role: str, identity: str) -> None:
+        """`role` is customer | receptionist | agent. Departures are judged against the live state; a participant
+        who is only reconnecting (page reload) gets a grace period before the call is ended."""
+        call = await self.redis.hgetall(call_key(call_id))
+        state = call.get("state")
+        if not state or state == CallState.ended.value:
+            return
+        grace = self.settings.participant_rejoin_grace_s
+        if role == "receptionist":
+            if call.get("receptionist_in_room") == identity:
+                await self.redis.hdel(call_key(call_id), "receptionist_in_room")
+            if state in ACTIVE_HUMAN_STATES:
+                await self._add_deadline(KIND_REJOIN_RECEPTIONIST, call_id, call.get("handoff_id"), grace)
+        elif role == "agent":
+            if call.get("agent_in_room") == identity:
+                await self.redis.hdel(call_key(call_id), "agent_in_room")
+            if state == CallState.human_connecting.value and call.get("handoff_id"):
+                await self.force_human_active(call_id, call["handoff_id"], "agent_left_room")
+            elif state in AI_PHASE_STATES:
+                await self._add_deadline(KIND_REJOIN_AGENT, call_id, call.get("handoff_id"), grace)
+
+    async def participant_joined(self, call_id: str, role: str, identity: str) -> None:
+        if role in ("receptionist", "agent"):
+            await self.redis.hset(call_key(call_id), f"{role}_in_room", identity)
+
+    async def expire_rejoin(self, kind: str, call_id: str, handoff_id: str | None) -> str | None:
+        """Grace period over: end the call if the participant is still missing. Returns the end reason used."""
+        from app.services.calls import end_call
+
+        call = await self.redis.hgetall(call_key(call_id))
+        state = call.get("state")
+        if not state or state == CallState.ended.value:
+            return None
+        if kind == KIND_REJOIN_RECEPTIONIST:
+            still_waiting = state in ACTIVE_HUMAN_STATES and call.get("handoff_id") == handoff_id
+            if not still_waiting or call.get("receptionist_in_room"):
+                return None
+            reason = "receptionist_disconnected"
+        else:
+            if state not in AI_PHASE_STATES or call.get("agent_in_room"):
+                return None
+            reason = "agent_disconnected"
+        logger.warning("Call %s ended: %s did not rejoin within the grace period", call_id, kind)
+        await end_call(self.state, uuid.UUID(call_id), reason)
+        return reason
+
+    # ---------- sweeper ----------
+
     async def sweep_expired(self) -> int:
-        """Run by every FastAPI process; ZREM decides which process handles each expired offer."""
+        """Run by every FastAPI process; ZREM decides which process handles each expired deadline."""
         handled = 0
         for member in await self.redis.zrangebyscore(DEADLINES_KEY, "-inf", time.time(), start=0, num=20):
             if await self.redis.zrem(DEADLINES_KEY, member) != 1:
                 continue
-            call_id, handoff_id = member.split("|", 1)
             try:
-                if await self.expire_offer(call_id, handoff_id):
-                    handled += 1
+                kind, call_id, handoff_id = parse_deadline_member(member)
+                if kind == KIND_OFFER and handoff_id:
+                    done = await self.expire_offer(call_id, handoff_id)
+                elif kind == KIND_JOIN and handoff_id:
+                    done = await self.expire_join(call_id, handoff_id)
+                elif kind == KIND_AI_STOP and handoff_id:
+                    done = await self.force_human_active(call_id, handoff_id, "ai_stop_timeout") == 1
+                elif kind in (KIND_REJOIN_RECEPTIONIST, KIND_REJOIN_AGENT):
+                    done = await self.expire_rejoin(kind, call_id, handoff_id) is not None
+                else:
+                    logger.warning("Unknown deadline member %s", member)
+                    done = False
+                handled += int(bool(done))
             except Exception:
-                logger.exception("Failed to expire offer %s", member)
+                logger.exception("Failed to handle expired deadline %s", member)
         return handled
 
     # ---------- receptionist side ----------
 
     async def accept(self, call_id: str, handoff_id: str, receptionist_id: str) -> int:
         result = await self.redis.eval(
-            TRANSITION, 1, call_key(call_id), "offered", "joining", receptionist_id, handoff_id
+            TRANSITION,
+            2,
+            call_key(call_id),
+            DEADLINES_KEY,
+            "offered",
+            "joining",
+            receptionist_id,
+            handoff_id,
+            deadline_member(KIND_OFFER, call_id, handoff_id),
+            deadline_member(KIND_JOIN, call_id, handoff_id),
+            f"{time.time() + self.settings.handoff_join_timeout_s:.3f}",
         )
-        if result == 1:
-            await self.redis.zrem(DEADLINES_KEY, f"{call_id}|{handoff_id}")
+        if result in (1, 2):
+            # On an idempotent retry the Postgres mirror is written again: the first attempt may have failed after
+            # the Redis transition, and `complete` relies on assigned_receptionist_id.
             await self._db_update(
                 call_id,
-                "handoff_accepted",
+                "handoff_accepted" if result == 1 else None,
                 {"receptionist_id": receptionist_id},
                 status=CallState.joining.value,
                 assigned_receptionist_id=uuid.UUID(receptionist_id),
@@ -339,7 +522,17 @@ class HandoffService:
 
     async def receptionist_ready(self, call_id: str, handoff_id: str, receptionist_id: str) -> int:
         result = await self.redis.eval(
-            TRANSITION, 1, call_key(call_id), "joining", "human_connecting", receptionist_id, handoff_id
+            TRANSITION,
+            2,
+            call_key(call_id),
+            DEADLINES_KEY,
+            "joining",
+            "human_connecting",
+            receptionist_id,
+            handoff_id,
+            deadline_member(KIND_JOIN, call_id, handoff_id),
+            deadline_member(KIND_AI_STOP, call_id, handoff_id),
+            f"{time.time() + AI_STOP_TIMEOUT_S:.3f}",
         )
         if result in (1, 2):
             call = await self.redis.hgetall(call_key(call_id))
@@ -357,7 +550,15 @@ class HandoffService:
         return int(result)
 
     async def ai_stopped(self, call_id: str, voice_session_id: str, handoff_id: str) -> int:
-        result = await self.redis.eval(AI_STOPPED, 1, call_key(call_id), voice_session_id, handoff_id)
+        result = await self.redis.eval(
+            AI_STOPPED,
+            2,
+            call_key(call_id),
+            DEADLINES_KEY,
+            voice_session_id,
+            handoff_id,
+            deadline_member(KIND_AI_STOP, call_id, handoff_id),
+        )
         if result == 1:
             call = await self.redis.hgetall(call_key(call_id))
             await self._db_update(
@@ -378,7 +579,12 @@ class HandoffService:
         receptionist_id, handoff_id = snapshot.get("receptionist_id"), snapshot.get("handoff_id")
         if receptionist_id and handoff_id:
             await self.redis.eval(DELETE_IF_EQUALS, 1, busy_key(receptionist_id), busy_value(call_id, handoff_id))
-            await self.redis.zrem(DEADLINES_KEY, f"{call_id}|{handoff_id}")
+            await self.redis.zrem(
+                DEADLINES_KEY,
+                deadline_member(KIND_OFFER, call_id, handoff_id),
+                deadline_member(KIND_JOIN, call_id, handoff_id),
+                deadline_member(KIND_AI_STOP, call_id, handoff_id),
+            )
             await notify_user(self.redis, receptionist_id, {"type": "call.ended", "call_id": call_id, "reason": reason})
         await self._notify_voice(snapshot, {"type": "call.ended", "call_id": call_id, "reason": reason})
 

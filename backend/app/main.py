@@ -27,22 +27,36 @@ from app.db import create_engine_for, create_sessionmaker
 from app.errors import install_error_handlers
 from app.realtime import gateway
 from app.realtime.registry import ConnectionRegistry
+from app.services.calls import reap_stale_calls
 from app.services.handoff import HandoffService, call_end_hook
 from app.services.livekit_service import RoomService
 
 logger = logging.getLogger("voiceai")
 
 
-async def _sweep_offers(app: FastAPI) -> None:
-    """Every process sweeps expired handoff offers; Redis ZREM ensures each offer is handled exactly once."""
+async def _sweep_deadlines(app: FastAPI) -> None:
+    """Every process sweeps expired handoff deadlines; Redis ZREM ensures each one is handled exactly once."""
     while True:
         try:
             await HandoffService(app.state).sweep_expired()
         except asyncio.CancelledError:
             raise
         except Exception:
-            logger.exception("Offer sweeper iteration failed")
+            logger.exception("Deadline sweeper iteration failed")
         await asyncio.sleep(1)
+
+
+async def _reap_stale_calls(app: FastAPI) -> None:
+    """Periodically ends calls that outlived their maximum duration or lost their Redis state (one process at a
+    time, via a Redis lock)."""
+    while True:
+        await asyncio.sleep(app.state.settings.call_reaper_interval_s)
+        try:
+            await reap_stale_calls(app.state)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Stale-call reaper iteration failed")
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -65,14 +79,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.connections = ConnectionRegistry()
         subscriber_ready = asyncio.Event()
         subscriber = asyncio.create_task(gateway.run_subscriber(app, subscriber_ready))
+        app.state.subscriber_task = subscriber  # /api/health reports whether the relay is alive
         with suppress(TimeoutError):
             await asyncio.wait_for(subscriber_ready.wait(), timeout=5)
-        sweeper = asyncio.create_task(_sweep_offers(app))
+        background = [
+            subscriber,
+            asyncio.create_task(_sweep_deadlines(app)),
+            asyncio.create_task(_reap_stale_calls(app)),
+        ]
         logger.info("FastAPI process %s started", app.state.process_id)
         try:
             yield
         finally:
-            for task in (subscriber, sweeper):
+            for task in background:
                 task.cancel()
                 with suppress(asyncio.CancelledError):
                     await task

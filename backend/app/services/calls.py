@@ -1,11 +1,13 @@
-"""Call lifecycle: start (DB + Redis routing hash + LiveKit token) and end."""
+"""Call lifecycle: start (DB + Redis routing hash + LiveKit token), end, and the stale-call reaper."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import logging
 import secrets
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from redis.asyncio import Redis
@@ -19,7 +21,24 @@ from app.models.identity import Business, BusinessPhoneNumber
 from app.realtime.channels import call_key
 from app.services import livekit_service
 
+logger = logging.getLogger(__name__)
+
 CALL_HASH_TTL_S = 6 * 3600
+ROOM_DELETE_TIMEOUT_S = 10
+REAPER_LOCK_KEY = "calls:reaper:lock"
+REAPER_BATCH = 200
+STATE_LOST_GRACE = timedelta(minutes=10)  # a call whose Redis hash vanished this long after it started is dead
+
+# Atomically mark the live state ended and return what it was. The snapshot and the state change happen in one
+# step, so a handoff claimed in the same instant is still visible to the end hooks (and its busy key released).
+# KEYS: call  ARGV: end_reason
+END_CALL = """
+local state = redis.call('HGET', KEYS[1], 'state')
+if not state then return nil end
+local snapshot = redis.call('HGETALL', KEYS[1])
+redis.call('HSET', KEYS[1], 'state', 'ended', 'end_reason', ARGV[1])
+return snapshot
+"""
 
 
 def utcnow() -> datetime:
@@ -60,32 +79,45 @@ async def start_call(
     except livekit_service.LiveKitNotConfigured as exc:
         raise DomainError(503, str(exc)) from exc
 
-    session.add(
-        Call(
-            id=call_id,
-            business_id=business.id,
-            business_phone_number=number.e164,
-            customer_phone_number=customer_number,
-            room_name=room_name,
-            status=CallState.initiated.value,
-            started_at=utcnow(),
-            customer_token_hash=hash_token(customer_access_token),
-        )
+    call = Call(
+        id=call_id,
+        business_id=business.id,
+        business_phone_number=number.e164,
+        customer_phone_number=customer_number,
+        room_name=room_name,
+        status=CallState.initiated.value,
+        started_at=utcnow(),
+        customer_token_hash=hash_token(customer_access_token),
     )
+    session.add(call)
     await session.flush()
     await record_event(session, call_id, "started", {"customer": customer_number, "business_number": number.e164})
     await session.commit()
 
-    await redis.hset(
-        call_key(str(call_id)),
-        mapping={
-            "state": CallState.initiated.value,
-            "room_name": room_name,
-            "business_id": str(business.id),
-            "customer_phone_number": customer_number,
-        },
-    )
-    await redis.expire(call_key(str(call_id)), CALL_HASH_TTL_S)
+    # The hash and its TTL are written in one MULTI, so the routing record can never exist without an expiry.
+    try:
+        async with redis.pipeline(transaction=True) as pipe:
+            pipe.hset(
+                call_key(str(call_id)),
+                mapping={
+                    "state": CallState.initiated.value,
+                    "room_name": room_name,
+                    "business_id": str(business.id),
+                    "customer_phone_number": customer_number,
+                },
+            )
+            pipe.expire(call_key(str(call_id)), CALL_HASH_TTL_S)
+            await pipe.execute()
+    except Exception as exc:
+        # Without the routing record the voice worker could never register: close the call instead of leaving a
+        # caller ringing into nothing.
+        logger.exception("Redis unavailable while starting call %s", call_id)
+        call.status = CallState.ended.value
+        call.ended_at = utcnow()
+        call.end_reason = "redis_unavailable"
+        await record_event(session, call_id, "ended", {"reason": "redis_unavailable", "error": str(exc)[:500]})
+        await session.commit()
+        raise DomainError(503, "The call service is temporarily unavailable, please try again") from exc
 
     return {
         "callId": str(call_id),
@@ -97,8 +129,19 @@ async def start_call(
     }
 
 
+def _as_dict(flat: list[str] | None) -> dict[str, str]:
+    if not flat:
+        return {}
+    return dict(zip(flat[::2], flat[1::2], strict=True))
+
+
 async def end_call(app_state, call_id: uuid.UUID, reason: str) -> bool:
-    """Idempotently end a call everywhere. Returns False if it had already ended."""
+    """Idempotently end a call everywhere. Returns False if it had already ended.
+
+    The Postgres row lock makes concurrent ends idempotent; the Redis END_CALL script snapshots and closes the live
+    state atomically; the hooks (release receptionist, notify voice session) run from that snapshot; the LiveKit room
+    is deleted last so every participant is disconnected even if a hook failed.
+    """
     redis: Redis = app_state.redis
     async with app_state.sessionmaker() as session:
         call = await session.get(Call, call_id, with_for_update=True)
@@ -114,13 +157,58 @@ async def end_call(app_state, call_id: uuid.UUID, reason: str) -> bool:
         await session.commit()
         room_name = call.room_name
 
-    snapshot = await redis.hgetall(call_key(str(call_id)))
-    await redis.hset(call_key(str(call_id)), mapping={"state": CallState.ended.value, "end_reason": reason})
+    snapshot: dict[str, str] = {}
+    try:
+        snapshot = _as_dict(await redis.eval(END_CALL, 1, call_key(str(call_id)), reason))
+    except Exception:
+        logger.exception("Could not close the live state of call %s in Redis", call_id)
 
     for hook in getattr(app_state, "call_end_hooks", []):
-        await hook(app_state, call_id, snapshot, reason)
+        try:
+            await hook(app_state, call_id, snapshot, reason)
+        except Exception:
+            logger.exception("Call end hook %s failed for call %s", getattr(hook, "__name__", hook), call_id)
 
     room_service = getattr(app_state, "room_service", None)
     if room_service is not None:
-        await room_service.delete_room(room_name)
+        try:
+            await asyncio.wait_for(room_service.delete_room(room_name), ROOM_DELETE_TIMEOUT_S)
+        except Exception:
+            logger.exception("Could not delete LiveKit room %s", room_name)
     return True
+
+
+async def reap_stale_calls(app_state) -> list[tuple[str, str]]:
+    """End calls that can no longer be live: older than the maximum duration, or whose Redis routing record is
+    gone (Redis restart / data loss) while Postgres still says they are running. One process at a time holds the
+    lock; every API process attempts it periodically. Returns (call_id, reason) pairs that were ended."""
+    redis: Redis = app_state.redis
+    settings: Settings = app_state.settings
+    if not await redis.set(REAPER_LOCK_KEY, app_state.process_id, nx=True, ex=settings.call_reaper_interval_s - 1):
+        return []
+    now = utcnow()
+    async with app_state.sessionmaker() as session:
+        rows = (
+            await session.execute(
+                select(Call.id, Call.started_at)
+                .where(Call.status != CallState.ended.value)
+                .order_by(Call.started_at)
+                .limit(REAPER_BATCH)
+            )
+        ).all()
+    ended: list[tuple[str, str]] = []
+    for call_id, started_at in rows:
+        reason = None
+        if started_at < now - timedelta(seconds=settings.call_max_duration_s):
+            reason = "max_duration"
+        elif started_at < now - STATE_LOST_GRACE and not await redis.exists(call_key(str(call_id))):
+            reason = "state_lost"
+        if reason is None:
+            continue
+        try:
+            if await end_call(app_state, call_id, reason):
+                logger.warning("Reaper ended call %s (%s)", call_id, reason)
+                ended.append((str(call_id), reason))
+        except Exception:
+            logger.exception("Reaper could not end call %s", call_id)
+    return ended

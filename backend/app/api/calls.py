@@ -24,9 +24,6 @@ SIMULATED_CALLERS = [
     ("+494066969104", "Caller speaks Spanish"),
 ]
 
-START_LIMIT_PER_MINUTE = 10
-
-
 class SimulatedLine(BaseModel):
     id: str
     customerPhoneNumber: str
@@ -75,21 +72,30 @@ class StartCallRequest(BaseModel):
         return normalize_phone(v)
 
 
-async def _rate_limit(redis, request: Request) -> None:
+async def _bump(redis, key: str) -> int:
+    """INCR and set the window TTL in one transaction, so a crash between them can never leave a counter that
+    blocks its key forever."""
+    async with redis.pipeline(transaction=True) as pipe:
+        pipe.incr(key)
+        pipe.expire(key, 60, nx=True)
+        count, _ = await pipe.execute()
+    return int(count)
+
+
+async def _rate_limit(redis, request: Request, settings) -> None:
     ip = request.client.host if request.client else "unknown"
-    key = f"ratelimit:callstart:{ip}"
-    count = await redis.incr(key)
-    if count == 1:
-        await redis.expire(key, 60)
-    if count > START_LIMIT_PER_MINUTE:
+    if await _bump(redis, f"ratelimit:callstart:{ip}") > settings.call_start_limit_per_ip_per_minute:
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many calls started, wait a minute")
+    # Each call costs real speech/LLM minutes and the per-IP key trusts proxy headers: cap the total as well.
+    if await _bump(redis, "ratelimit:callstart:global") > settings.call_start_limit_global_per_minute:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detail="The lines are busy, please try again shortly")
 
 
 @router.post("/api/calls/start", status_code=status.HTTP_201_CREATED)
 async def start_call(
     body: StartCallRequest, request: Request, session: SessionDep, redis: RedisDep, settings: SettingsDep
 ) -> dict:
-    await _rate_limit(redis, request)
+    await _rate_limit(redis, request, settings)
     return await call_service.start_call(
         session, redis, settings, customer_number=body.customerPhoneNumber, business_number=body.businessPhoneNumber
     )

@@ -105,10 +105,13 @@ async def receptionist_ready(call_id: uuid.UUID, body: HandoffBody, request: Req
         raise HTTPException(status.HTTP_409_CONFLICT, detail="This call is not assigned to you")
     if live.get("state") not in ("joining", "human_connecting", "human_active"):
         raise HTTPException(status.HTTP_409_CONFLICT, detail="The call is not waiting for you")
-    # A button click is not proof: the receptionist must actually be in the LiveKit room.
-    identities = await request.app.state.room_service.participant_identities(live["room_name"])
-    if livekit_service.receptionist_identity(str(user.id)) not in identities:
-        raise HTTPException(status.HTTP_409_CONFLICT, detail="Receptionist is not connected to the call yet")
+    # A button click is not proof: the receptionist must actually be in the LiveKit room. The participant_joined
+    # webhook records that in the call hash; without it (webhooks not configured) ask LiveKit directly.
+    identity = livekit_service.receptionist_identity(str(user.id))
+    if live.get("receptionist_in_room") != identity:
+        identities = await request.app.state.room_service.participant_identities(live["room_name"])
+        if identity not in identities:
+            raise HTTPException(status.HTTP_409_CONFLICT, detail="Receptionist is not connected to the call yet")
     result = await _service(request).receptionist_ready(str(call_id), body.handoff_id, str(user.id))
     if result == 0:
         raise HTTPException(status.HTTP_409_CONFLICT, detail="The call is not waiting for you")
@@ -121,7 +124,9 @@ async def complete(call_id: uuid.UUID, request: Request, user: ReceptionistUser,
     call = await session.get(Call, call_id)
     if call is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Call not found")
-    if str(call.assigned_receptionist_id or "") != str(user.id):
+    # Redis is the live truth; the Postgres mirror may lag behind by one failed write.
+    live_receptionist = await redis.hget(call_key(str(call_id)), "receptionist_id")
+    if str(user.id) not in (str(call.assigned_receptionist_id or ""), live_receptionist):
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Not your call")
     await session.close()
     ended = await call_service.end_call(request.app.state, call_id, "completed_by_receptionist")

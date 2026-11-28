@@ -17,6 +17,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -87,7 +88,10 @@ class OutboxEvent(Base, TimestampMixin):
     """Transactional outbox: written in the same DB transaction as the change it announces."""
 
     __tablename__ = "outbox"
-    __table_args__ = (Index("ix_outbox_pending", "status", "available_at"),)
+    __table_args__ = (
+        Index("ix_outbox_pending", "available_at", postgresql_where=text("status = 'pending'")),
+        Index("ix_outbox_dispatched_at", "dispatched_at"),  # the purge of old dispatched rows
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     event_type: Mapped[str] = mapped_column(String(100))

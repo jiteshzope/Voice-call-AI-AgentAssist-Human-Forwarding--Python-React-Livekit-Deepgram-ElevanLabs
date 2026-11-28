@@ -32,33 +32,33 @@ Status legend: `[ ]` open · `[x]` fixed and verified · `[-]` deliberately not 
 
 ## 2. Handoff state machine: timeouts and crash windows
 
-- [ ] **H1 CLAIM → ZADD not atomic** (ChatGPT A1/C1): crash between them = offer never expires. Move the
+- [x] **H1 CLAIM → ZADD not atomic** (ChatGPT A1/C1): crash between them = offer never expires. Move the
   deadline ZADD into the CLAIM Lua script (KEYS[4] = deadlines zset).
-- [ ] **H2 No `joining` timeout**: receptionist accepts but never joins → call stuck. Add join deadline
+- [x] **H2 No `joining` timeout**: receptionist accepts but never joins → call stuck. Add join deadline
   (`HANDOFF_JOIN_TIMEOUT_S`, 45 s) → release with reason `join_timeout` and offer the next receptionist.
-- [ ] **H3 No `human_connecting` timeout**: if the AI job died before `ai-stopped`, the receptionist's mic never
+- [x] **H3 No `human_connecting` timeout**: if the AI job died before `ai-stopped`, the receptionist's mic never
   opens. Add deadline (15 s) → force `human_active` (`ai_stop_timeout`), notify receptionist.
-- [ ] **H4 Deadline members** become `kind|call_id|handoff_id` (kinds: offer, join, aistop, rejoin-receptionist,
+- [x] **H4 Deadline members** become `kind|call_id|handoff_id` (kinds: offer, join, aistop, rejoin-receptionist,
   rejoin-agent); sweeper dispatches by kind. (ChatGPT A2: the sweeper-crash-after-ZREM window is closed by a
   periodic reconciliation, see R3.)
-- [ ] **H5 `handoff.failed` has no stored fallback** (ChatGPT C3): write `handoff_failed_at`/`last_failure` into
+- [x] **H5 `handoff.failed` has no stored fallback** (ChatGPT C3): write `handoff_failed_at`/`last_failure` into
   the call hash so the control loop's reconcile read sees it when the pub/sub message is lost.
-- [ ] **H6 Idempotent `accept` retry (result 2) skips the DB update** → `assigned_receptionist_id` never set if the
+- [x] **H6 Idempotent `accept` retry (result 2) skips the DB update** → `assigned_receptionist_id` never set if the
   first DB write failed → `complete` returns 403 forever. Apply DB field updates for results 1 and 2 (event only
   on 1); `complete` also accepts the live Redis `receptionist_id`.
-- [ ] **H7 `_db_update` can overwrite `ended`** in Postgres (release/fail racing with end_call). Guard: never
+- [x] **H7 `_db_update` can overwrite `ended`** in Postgres (release/fail racing with end_call). Guard: never
   change status once `ended`.
 
 ## 3. Call end and start atomicity
 
-- [ ] **E1 `end_call` order**: DB first, Redis `HSET state=ended` later, snapshot taken in between → a concurrent
+- [x] **E1 `end_call` order**: DB first, Redis `HSET state=ended` later, snapshot taken in between → a concurrent
   CLAIM can still reserve a receptionist whose busy key then leaks. Fix: Lua `END_CALL` that atomically snapshots
   the hash and sets `state=ended,end_reason` (returns previous snapshot, or nil if already ended); DB row lock
   stays the idempotency guard; hooks run from the atomic snapshot; hooks wrapped in try/except so `delete_room`
   always runs; `delete_room` bounded by a timeout.
-- [ ] **E2 `start_call`**: DB commit then separate HSET + EXPIRE. Make HSET+EXPIRE one MULTI; if Redis fails, end
+- [x] **E2 `start_call`**: DB commit then separate HSET + EXPIRE. Make HSET+EXPIRE one MULTI; if Redis fails, end
   the DB row (`redis_unavailable`) and return 503 instead of a dangling call.
-- [ ] **E3 Stale call reaper** (R3): every 60 s (Redis lock so one process runs it) end DB calls that are not
+- [x] **E3 Stale call reaper** (R3): every 60 s (Redis lock so one process runs it) end DB calls that are not
   `ended` but (a) older than `CALL_MAX_DURATION_S` (4 h, below the 6 h hash TTL) or (b) whose Redis hash vanished
   (`state_lost`). Needs partial index on active calls → migration 0007.
 
@@ -78,7 +78,7 @@ Status legend: `[ ]` open · `[x]` fixed and verified · `[-]` deliberately not 
 
 ## 5. Redis practice
 
-- [ ] **R1 `ratelimit:callstart` INCR/EXPIRE not atomic** (ChatGPT A4) → IP locked forever. Pipeline with
+- [x] **R1 `ratelimit:callstart` INCR/EXPIRE not atomic** (ChatGPT A4) → IP locked forever. Pipeline with
   `EXPIRE NX`. Add a global per-minute cap too (proxy-spoofable client IP behind Railway).
 - [ ] **R2 `receptionists` set is write-only, grows forever** (ChatGPT E1). Remove it.
 - [ ] **R3 `refresh_connection`: EXPIRE then HSET** can recreate `wsconn:user:*` without TTL. HSET then EXPIRE in a
@@ -86,11 +86,11 @@ Status legend: `[ ]` open · `[x]` fixed and verified · `[-]` deliberately not 
 - [ ] **R4 Gateway registry leak**: `registry.add` + `register_connection` run before the `try`; a Redis error
   leaves a dead socket in the registry. Move inside try/finally.
 - [ ] **R5 Login counter check-then-act** (ChatGPT A3): decide on the INCR result. Minor; fix while there.
-- [ ] **R6 `/api/health`** also reports the pub/sub subscriber task state.
+- [x] **R6 `/api/health`** also reports the pub/sub subscriber task state.
 
 ## 6. Database practice
 
-- [ ] **D1 Migration 0007**: partial index `ix_calls_active (started_at) WHERE status <> 'ended'`; partial index
+- [x] **D1 Migration 0007**: partial index `ix_calls_active (started_at) WHERE status <> 'ended'`; partial index
   `ix_outbox_pending` → `WHERE status='pending'` (ChatGPT D3); CHECK constraint on `calls.status` values (ChatGPT
   D4). Rewriting old migrations is allowed (not in production) but a new revision is cleaner; Neon must be
   re-migrated afterwards (`uv run python -m app.scripts.neon_setup`).

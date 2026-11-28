@@ -25,14 +25,22 @@ async def _check_redis(request: Request) -> str:
         return "error"
 
 
+def _check_realtime(request: Request) -> str:
+    """The pub/sub relay task must be alive, or this process's WebSocket clients silently miss events."""
+    task = getattr(request.app.state, "subscriber_task", None)
+    return "ok" if task is not None and not task.done() else "error"
+
+
 @router.get("/api/health")
 async def health(request: Request, response: Response) -> dict:
     database, redis = await asyncio.gather(_check_database(request), _check_redis(request))
-    ok = database == "ok" and redis == "ok"
+    realtime = _check_realtime(request)
+    ok = database == "ok" and redis == "ok" and realtime == "ok"
     response.status_code = 200 if ok else 503
     return {
         "status": "ok" if ok else "degraded",
         "database": database,
         "redis": redis,
+        "realtime": realtime,
         "process_id": request.app.state.process_id,
     }
