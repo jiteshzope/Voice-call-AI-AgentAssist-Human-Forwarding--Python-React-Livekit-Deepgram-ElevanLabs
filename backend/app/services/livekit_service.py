@@ -24,8 +24,11 @@ def _credentials(settings: Settings) -> tuple[str, str, str]:
     return url, key, secret
 
 
+ROOM_PREFIX = "call-"
+
+
 def room_name_for(call_id: str) -> str:
-    return f"call-{call_id}"
+    return f"{ROOM_PREFIX}{call_id}"
 
 
 def customer_identity(call_id: str) -> str:

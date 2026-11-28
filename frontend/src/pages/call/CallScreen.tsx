@@ -26,6 +26,7 @@ export interface StartedCall {
 interface CallStatus {
   state: string;
   receptionist_name: string | null;
+  end_reason?: string | null;
 }
 
 export function CallScreen({ call, onClose }: { call: StartedCall; onClose: () => void }) {
@@ -71,7 +72,12 @@ export function CallScreen({ call, onClose }: { call: StartedCall; onClose: () =
       className="mx-auto max-w-3xl"
     >
       <RoomAudioRenderer />
-      <InCall call={call} mediaError={mediaError} onHangUp={() => void hangUp()} />
+      <InCall
+        call={call}
+        mediaError={mediaError}
+        onHangUp={() => void hangUp()}
+        onEnded={(reason) => setEnded((current) => current ?? reason)}
+      />
     </LiveKitRoom>
   );
 }
@@ -115,7 +121,24 @@ function useTimer(running: boolean): string {
   return `${String(Math.floor(secs / 60)).padStart(2, "0")}:${String(secs % 60).padStart(2, "0")}`;
 }
 
-function InCall({ call, mediaError, onHangUp }: { call: StartedCall; mediaError: string | null; onHangUp: () => void }) {
+const END_MESSAGES: Record<string, string> = {
+  completed_by_receptionist: "The receptionist ended the call.",
+  receptionist_disconnected: "The receptionist lost their connection. The call has ended.",
+  agent_disconnected: "The assistant lost its connection. The call has ended.",
+  max_duration: "The call reached its maximum duration.",
+};
+
+function InCall({
+  call,
+  mediaError,
+  onHangUp,
+  onEnded,
+}: {
+  call: StartedCall;
+  mediaError: string | null;
+  onHangUp: () => void;
+  onEnded: (reason: string) => void;
+}) {
   const connection = useConnectionState();
   const remotes = useRemoteParticipants();
   const { localParticipant, isMicrophoneEnabled } = useLocalParticipant();
@@ -123,6 +146,12 @@ function InCall({ call, mediaError, onHangUp }: { call: StartedCall; mediaError:
   const transcriptions = useTranscriptions();
   const connected = connection === ConnectionState.Connected;
   const timer = useTimer(connected);
+
+  // The server is the authority on whether the call is over: leave the room as soon as it says so, even if the
+  // LiveKit room deletion did not reach this browser.
+  useEffect(() => {
+    if (status?.state === "ended") onEnded(END_MESSAGES[status.end_reason ?? ""] ?? "The call has ended.");
+  }, [status?.state, status?.end_reason, onEnded]);
 
   const agent = remotes.find((p) => p.kind === ParticipantKind.AGENT);
   const receptionist = remotes.find((p) => p.identity.startsWith("receptionist-"));

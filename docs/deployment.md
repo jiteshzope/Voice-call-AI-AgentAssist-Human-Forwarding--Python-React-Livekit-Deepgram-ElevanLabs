@@ -74,7 +74,20 @@ Afterwards, check the domain under Settings → Networking → Public Networking
 shows another port or none (for example, because the domain was generated before the first successful deploy),
 click the edit (pencil) icon next to the domain and enter `8000`.
 
-### 1.3 Deploy and check
+### 1.3 LiveKit webhooks (required for dropped-participant handling)
+The API learns that a caller, receptionist or the AI agent dropped out of a room from LiveKit's webhooks. Without
+them a call whose participant vanishes after the handoff stays "active" until the stale-call reaper ends it (4 h).
+
+1. LiveKit Cloud → your project → **Settings** → **Webhooks** → **Create new webhook**.
+2. URL: `https://<api-domain>/webhooks/livekit`. Signing key: the same API key the backend uses (`LIVEKIT_API_KEY`).
+3. Events: at least `participant_joined`, `participant_left`, `room_finished` (others are ignored).
+4. Use the dashboard's **Send test event**: the api logs `Rejected LiveKit webhook` if the key does not match, or
+   `LiveKit <event> in <room>: ignored: not a call room` when it is verified correctly.
+
+Local development: expose the API with a tunnel (e.g. `ngrok http 8000`) and register that URL, or skip it; the
+voice job still ends the call when the caller leaves during the AI phase, and the reaper covers the rest.
+
+### 1.4 Deploy and check
 1. Deploy `api` first. Its pre-deploy step runs `alembic upgrade head`; this does nothing on the prepared Neon
    database, but it applies future migrations automatically. Then deploy `dispatcher`, `ingestion` and `voice`.
 2. Check:
@@ -152,8 +165,9 @@ uses. Only the api checks `JWT_SECRET` and `CORS_ORIGINS`; the voice worker chec
 | `VOICE_LLM_PROVIDER` / `VOICE_LLM_MODEL` / `VOICE_LLM_REASONING_EFFORT` | | ✓ | | | `openai` / `gpt-5-nano` / `low` |
 | `VOICE_IDLE_PROCESSES` | | ✓ | | | `2` prewarmed call processes (more spawn on demand) |
 
-`APP_ENV=production` is the image default. Optional: `HANDOFF_OFFER_TIMEOUT_S` (20), `MAX_UPLOAD_MB` (10),
-`ACCESS_TOKEN_TTL_MIN` (480).
+`APP_ENV=production` is the image default. Optional: `HANDOFF_OFFER_TIMEOUT_S` (20), `HANDOFF_JOIN_TIMEOUT_S` (45),
+`PARTICIPANT_REJOIN_GRACE_S` (20), `CALL_MAX_DURATION_S` (14400), `CALL_START_LIMIT_PER_IP_PER_MINUTE` (10),
+`CALL_START_LIMIT_GLOBAL_PER_MINUTE` (60), `MAX_UPLOAD_MB` (10), `ACCESS_TOKEN_TTL_MIN` (480).
 
 ## Troubleshooting
 | Symptom | Cause / fix |
@@ -165,6 +179,7 @@ uses. Only the api checks `JWT_SECRET` and `CORS_ORIGINS`; the voice worker chec
 | Pages load, but realtime status never updates | `VITE_WS_BASE_URL` must be `wss://<api-domain>`; redeploy Vercel after changing it |
 | Upload stays at "uploaded" | `dispatcher` or `ingestion` is not running, or the services use different Redis instances |
 | Live call connects, but nobody answers | `AGENT_NAME` differs between api and voice, or `voice` has no `registered worker` log line |
+| A caller or receptionist closed their tab, but the call stays active and the receptionist stays busy | The LiveKit webhook (step 1.3) is not configured or rejected: check the api log for `Rejected LiveKit webhook` |
 | Agent answers, but bookings/handoff fail | voice → api private call failed: check `INTERNAL_API_BASE_URL`, `INTERNAL_API_TOKEN`, and that the API service is named `api` |
 | First call after a voice deploy logs `eot prediction timed out` once | cold turn detector; the turn is still committed and later calls are unaffected |
 

@@ -116,11 +116,13 @@ async def call_status(
 ) -> dict:
     """Polled by the caller's browser (it has no WebSocket): live state from Redis, receptionist name from Postgres."""
     call = await _call_for_customer(session, call_id, x_call_token)
-    state = await redis.hget(call_key(str(call_id)), "state") or call.status
+    live = await redis.hgetall(call_key(str(call_id)))
+    state = live.get("state") or call.status
     receptionist_name = None
     if call.assigned_receptionist_id and state in ("joining", "human_connecting", "human_active"):
         receptionist_name = await session.scalar(select(User.full_name).where(User.id == call.assigned_receptionist_id))
-    return {"state": state, "receptionist_name": receptionist_name}
+    end_reason = (live.get("end_reason") or call.end_reason) if state == "ended" else None
+    return {"state": state, "receptionist_name": receptionist_name, "end_reason": end_reason}
 
 
 @router.post("/api/calls/{call_id}/hangup")

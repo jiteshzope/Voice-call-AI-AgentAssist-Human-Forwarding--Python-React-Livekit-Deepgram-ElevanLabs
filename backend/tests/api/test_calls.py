@@ -119,7 +119,7 @@ async def test_status_and_hangup_require_the_call_token(client: httpx.AsyncClien
 
     assert (await client.get(f"/api/calls/{call_id}/status")).status_code == 403
     status = await client.get(f"/api/calls/{call_id}/status", headers={"X-Call-Token": token})
-    assert status.json() == {"state": "initiated", "receptionist_name": None}
+    assert status.json() == {"state": "initiated", "receptionist_name": None, "end_reason": None}
 
     assert (await client.post(f"/api/calls/{call_id}/hangup", headers={"X-Call-Token": "wrong"})).status_code == 403
     first = await client.post(f"/api/calls/{call_id}/hangup", headers={"X-Call-Token": token})

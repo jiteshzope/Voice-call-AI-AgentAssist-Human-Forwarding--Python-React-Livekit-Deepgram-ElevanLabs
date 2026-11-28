@@ -21,6 +21,7 @@ from app.api import (
     knowledge,
     me,
     receptionist,
+    webhooks,
 )
 from app.config import Settings, get_settings
 from app.db import create_engine_for, create_sessionmaker
@@ -107,7 +108,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_headers=["*"],
     )
     install_error_handlers(app)
-    for module in (health, auth, admin, me, business, receptionist, calls, internal_calls, handoff):
+    for module in (health, auth, admin, me, business, receptionist, calls, internal_calls, handoff, webhooks):
         app.include_router(module.router)
     app.include_router(documents.business_router)
     app.include_router(documents.receptionist_router)

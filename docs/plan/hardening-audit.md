@@ -10,24 +10,24 @@ Status legend: `[ ]` open · `[x]` fixed and verified · `[-]` deliberately not 
 
 ## 1. LiveKit webhooks and participant departures (highest impact)
 
-- [ ] **W1 No LiveKit webhook endpoint.** After the AI job leaves (handoff), nobody watches the room: a customer
+- [x] **W1 No LiveKit webhook endpoint.** After the AI job leaves (handoff), nobody watches the room: a customer
   closing the tab in `human_active`, or a receptionist losing their connection, leaves the call `human_active`
   forever and the receptionist `busy` for 4 h. Fix: `POST /webhooks/livekit` verifying the LiveKit JWT
   (`api.WebhookReceiver(api.TokenVerifier(key, secret))`, body sha256), dedupe by `event.id` in Redis
   (`SET NX EX`), correlate via room name `call-{uuid}`. Handle `participant_left`, `participant_joined`,
   `room_finished`. Document the LiveKit Cloud setting (Settings → Webhooks → `https://<api>/webhooks/livekit`).
-- [ ] **W2 Customer leaves** (`participant_left`, identity `customer-*`) → `end_call("customer_disconnected")`
+- [x] **W2 Customer leaves** (`participant_left`, identity `customer-*`) → `end_call("customer_disconnected")`
   (idempotent; the agent's own handler covers the AI phase only).
-- [ ] **W3 Receptionist leaves** in `joining|human_connecting|human_active` → grace deadline (20 s) in the
+- [x] **W3 Receptionist leaves** in `joining|human_connecting|human_active` → grace deadline (20 s) in the
   deadlines zset; `participant_joined` of the same receptionist cancels it; sweeper ends the call
   `receptionist_disconnected` if not back (page reload is a reconnect, so no instant end).
-- [ ] **W4 Agent participant leaves** (kind AGENT): in `human_active` expected (ignore); in `human_connecting`
+- [x] **W4 Agent participant leaves** (kind AGENT): in `human_active` expected (ignore); in `human_connecting`
   treat as AI stopped (force `human_active`, notify receptionist); in `initiated|ai_active|offered|joining` →
   grace deadline (15 s) then `end_call("agent_disconnected")` unless an agent rejoined.
-- [ ] **W5 `room_finished`** → `end_call("room_closed")` idempotently (covers empty-room timeout and external deletion).
-- [ ] **W6 `participant_joined` receptionist** → `HSET call receptionist_in_room`; `receptionist-ready` checks the
+- [x] **W5 `room_finished`** → `end_call("room_closed")` idempotently (covers empty-room timeout and external deletion).
+- [x] **W6 `participant_joined` receptionist** → `HSET call receptionist_in_room`; `receptionist-ready` checks the
   flag first and falls back to the LiveKit `list_participants` call (fewer API round trips).
-- [ ] **W7 Caller UI**: when polled state is `ended`, disconnect from LiveKit and show "Call ended" (today only
+- [x] **W7 Caller UI**: when polled state is `ended`, disconnect from LiveKit and show "Call ended" (today only
   `onDisconnected` ends the screen; `delete_room` is best-effort).
 
 ## 2. Handoff state machine: timeouts and crash windows
