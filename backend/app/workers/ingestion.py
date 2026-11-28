@@ -150,6 +150,9 @@ def run_ingestion(version_id: str, deps: IngestionDeps | None = None) -> str:
 
     with Session(deps.engine) as session, session.begin():
         version = session.get(DocumentVersion, vid, with_for_update=True)
+        if version is None:
+            logger.info("Document version %s was deleted while it was being processed", version_id)
+            return "missing"
         if version.status == DocumentStatus.ready:
             return "already-ready"
         # Replace (never append) so a retry after a partial failure cannot duplicate chunks.

@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, File, Request, UploadFile, status
+from fastapi import APIRouter, File, Request, Response, UploadFile, status
 
 from app.api.business import CurrentBusiness
 from app.api.receptionist import AssignedBusiness
-from app.deps import BusinessUser, SessionDep, SettingsDep
+from app.deps import BusinessUser, RedisDep, SessionDep, SettingsDep
 from app.services import documents as document_service
 from app.services.documents import DocumentOut, FileTooLarge
 from app.services.storage import S3Storage
@@ -66,6 +66,15 @@ async def list_documents(business: CurrentBusiness, session: SessionDep) -> list
 @business_router.get("/{document_id}/download")
 async def download(document_id: uuid.UUID, request: Request, business: CurrentBusiness, session: SessionDep) -> dict:
     return await document_service.download_url(session, get_storage(request), business.id, document_id)
+
+
+@business_router.delete("/{document_id}", status_code=204)
+async def delete_document(
+    document_id: uuid.UUID, business: CurrentBusiness, session: SessionDep, redis: RedisDep
+) -> Response:
+    """Removes the document, its versions and chunks at once; the stored files are purged by the dispatcher."""
+    await document_service.delete_document(session, redis, business_id=business.id, document_id=document_id)
+    return Response(status_code=204)
 
 
 @receptionist_router.get("", response_model=list[DocumentOut])

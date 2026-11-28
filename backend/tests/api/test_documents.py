@@ -180,3 +180,111 @@ async def test_tenant_isolation_and_receptionist_access(client) -> None:
     outsider_token = await login_as(client, outsider["email"], outsider["password"], "receptionist")
     assert (await client.get(base, headers=auth(outsider_token))).status_code == 403
     assert (await client.get(f"{base}/{doc['id']}/download", headers=auth(outsider_token))).status_code == 403
+
+
+async def _ingest(engine, document_id: str) -> str:
+    from app.rag.embeddings import MockEmbedder
+    from app.workers.ingestion import IngestionDeps, run_ingestion
+
+    with Session(engine) as session:
+        version_id = session.scalar(
+            sa.select(DocumentVersion.id).where(DocumentVersion.document_id == uuid.UUID(document_id))
+        )
+    deps = IngestionDeps(engine=engine, storage=S3Storage(get_settings()), embedder=MockEmbedder(),
+                         publish=lambda *_: None)
+    assert run_ingestion(str(version_id), deps) == "ready"
+    return str(version_id)
+
+
+async def test_delete_removes_rows_immediately_and_purges_s3_through_the_outbox(client, app) -> None:
+    import asyncio
+    import json
+
+    from app.models.chunks import DocumentChunk
+    from app.realtime.channels import business_channel
+    from app.services.documents import PURGE_EVENT
+    from app.workers.dispatcher import dispatch_once
+
+    owner = await login(client, "business")
+    doc = (await _upload(client, owner, "to-delete.md", MARKDOWN_FAQ.encode())).json()
+    engine = sync_engine()
+    version_id = await _ingest(engine, doc["id"])
+    with Session(engine) as session:
+        key = session.scalar(sa.select(DocumentVersion.s3_key).where(DocumentVersion.id == uuid.UUID(version_id)))
+        assert session.scalar(sa.select(sa.func.count()).select_from(DocumentChunk)
+                              .where(DocumentChunk.document_id == uuid.UUID(doc["id"]))) > 0
+    assert _objects(key)
+
+    pubsub = app.state.redis.pubsub()
+    await pubsub.subscribe(business_channel(seeded_business_id()))
+    try:
+        r = await client.delete(f"/api/business/documents/{doc['id']}", headers=auth(owner))
+        assert r.status_code == 204
+        for _ in range(40):
+            message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=0.5)
+            if message:
+                break
+        assert message and json.loads(message["data"])["type"] == "document.deleted"
+        assert json.loads(message["data"])["document_id"] == doc["id"]
+    finally:
+        await pubsub.aclose()
+
+    # Database: gone at once (document, version, chunks); the file purge waits in the outbox.
+    assert doc["id"] not in {d["id"] for d in (await client.get("/api/business/documents", headers=auth(owner))).json()}
+    with Session(engine) as session:
+        assert session.get(Document, uuid.UUID(doc["id"])) is None
+        assert session.get(DocumentVersion, uuid.UUID(version_id)) is None
+        assert session.scalar(sa.select(sa.func.count()).select_from(DocumentChunk)
+                              .where(DocumentChunk.document_id == uuid.UUID(doc["id"]))) == 0
+        purge = session.scalar(sa.select(OutboxEvent).where(OutboxEvent.aggregate_id == uuid.UUID(doc["id"]),
+                                                            OutboxEvent.event_type == PURGE_EVENT))
+    assert purge is not None and purge.payload["s3_keys"] == [key]
+    assert _objects(key)  # not yet
+    assert (await client.delete(f"/api/business/documents/{doc['id']}", headers=auth(owner))).status_code == 404
+
+    # Dispatcher: a failing S3 keeps the row and backs off; a working S3 deletes the file and marks it dispatched.
+    def broken(_keys):
+        raise ConnectionError("s3 down")
+
+    dispatch_once(engine, lambda _v: None, lambda *_: None, purge=broken)  # other pending rows may succeed
+    with Session(engine) as session:
+        row = session.get(OutboxEvent, purge.id)
+        assert row.status.value == "pending" and row.attempts == 1 and "s3 down" in row.last_error
+        row.available_at = sa.func.now()
+        session.commit()
+    storage = S3Storage(get_settings())
+    assert dispatch_once(engine, lambda _v: None, lambda *_: None, purge=storage.delete_objects) >= 1
+    assert _objects(key) == []
+    with Session(engine) as session:
+        assert session.get(OutboxEvent, purge.id).status.value == "dispatched"
+    engine.dispose()
+    await asyncio.sleep(0)
+
+
+async def test_delete_is_tenant_scoped_and_owner_only(client) -> None:
+    owner = await login(client, "business")
+    doc = (await _upload(client, owner, "mine.md", b"# Mine\nprivate")).json()
+    other = create_business()
+    other_owner = await login_as(client, other["email"], other["password"], "business")
+    assert (await client.delete(f"/api/business/documents/{doc['id']}", headers=auth(other_owner))).status_code == 404
+    receptionist = await login(client, "receptionist")
+    r = await client.delete(f"/api/receptionist/businesses/{seeded_business_id()}/documents/{doc['id']}",
+                            headers=auth(receptionist))
+    assert r.status_code in (404, 405)  # no such route for receptionists
+    assert (await client.delete(f"/api/business/documents/{doc['id']}", headers=auth(receptionist))).status_code == 403
+    assert (await client.delete(f"/api/business/documents/{doc['id']}", headers=auth(owner))).status_code == 204
+
+
+async def test_ingestion_of_a_deleted_version_stops_quietly(client) -> None:
+    from app.rag.embeddings import MockEmbedder
+    from app.workers.ingestion import IngestionDeps, run_ingestion
+
+    owner = await login(client, "business")
+    doc = (await _upload(client, owner, "racing.md", b"# Racing\nbeing processed")).json()
+    engine = sync_engine()
+    with Session(engine) as session:
+        version_id = session.scalar(sa.select(DocumentVersion.id).where(DocumentVersion.document_id == uuid.UUID(doc["id"])))
+    assert (await client.delete(f"/api/business/documents/{doc['id']}", headers=auth(owner))).status_code == 204
+    deps = IngestionDeps(engine=engine, storage=S3Storage(get_settings()), embedder=MockEmbedder(), publish=lambda *_: None)
+    assert run_ingestion(str(version_id), deps) == "missing"
+    engine.dispose()

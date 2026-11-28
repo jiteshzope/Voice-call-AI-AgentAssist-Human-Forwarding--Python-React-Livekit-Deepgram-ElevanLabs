@@ -21,7 +21,7 @@ from app.db import create_sync_engine_for
 from app.models.knowledge import Document, DocumentStatus, DocumentVersion, OutboxEvent, OutboxStatus
 from app.realtime.channels import publish_business_event_sync
 from app.redis_client import make_sync_redis
-from app.services.documents import INGEST_EVENT
+from app.services.documents import INGEST_EVENT, PURGE_EVENT
 
 logger = logging.getLogger("voiceai.dispatcher")
 
@@ -30,6 +30,7 @@ BATCH_SIZE = 20
 
 Enqueue = Callable[[str], None]
 Publish = Callable[[str, dict], None]
+Purge = Callable[[list[str]], None]
 
 
 def celery_enqueue(version_id: str) -> None:
@@ -39,12 +40,56 @@ def celery_enqueue(version_id: str) -> None:
     ingest_document_version.apply_async(args=[version_id], queue=INGESTION_QUEUE)
 
 
+def s3_purge(keys: list[str]) -> None:
+    from app.services.storage import S3Storage
+
+    S3Storage(get_settings()).delete_objects(keys)
+
+
 def backoff_seconds(attempts: int) -> int:
     return min(2**attempts, 600)
 
 
-def dispatch_once(engine: sa.Engine, enqueue: Enqueue, publish: Publish, batch_size: int = BATCH_SIZE) -> int:
-    """Dispatch up to `batch_size` due outbox rows. Returns how many were enqueued."""
+def _dispatch_ingest(session: Session, event: OutboxEvent, enqueue: Enqueue, publish: Publish) -> None:
+    version = session.get(DocumentVersion, event.aggregate_id)
+    document = session.get(Document, version.document_id) if version else None
+    try:
+        if version is not None and version.status == DocumentStatus.uploaded:
+            version.status = DocumentStatus.queued
+            # Announce before enqueueing so "queued" can never arrive after the worker's "processing".
+            publish(
+                str(document.business_id),
+                {
+                    "type": "document.status",
+                    "business_id": str(document.business_id),
+                    "document_id": str(document.id),
+                    "version_id": str(version.id),
+                    "status": DocumentStatus.queued.value,
+                    "chunk_count": 0,
+                    "error": None,
+                },
+            )
+        enqueue(event.payload["version_id"])
+    except Exception:
+        if version is not None and version.status == DocumentStatus.queued:
+            version.status = DocumentStatus.uploaded
+        if version is not None and event.attempts + 1 >= MAX_ATTEMPTS:
+            version.status = DocumentStatus.failed
+            version.error = "Could not schedule processing"
+        raise
+
+
+HANDLERS = {INGEST_EVENT: "ingest", PURGE_EVENT: "purge"}
+
+
+def dispatch_once(
+    engine: sa.Engine, enqueue: Enqueue, publish: Publish, batch_size: int = BATCH_SIZE, purge: Purge | None = None
+) -> int:
+    """Dispatch up to `batch_size` due outbox rows. Returns how many were handled.
+
+    Every handler is at-least-once: a crash after the side effect but before the commit replays the row, and both
+    handlers are idempotent (ingestion checks the version's state; S3 deletes are idempotent)."""
+    purge = purge or s3_purge
     dispatched = 0
     with Session(engine) as session, session.begin():
         events = session.scalars(
@@ -56,43 +101,23 @@ def dispatch_once(engine: sa.Engine, enqueue: Enqueue, publish: Publish, batch_s
         ).all()
         for event in events:
             now = datetime.now(UTC)
-            if event.event_type != INGEST_EVENT:
+            if event.event_type not in HANDLERS:
                 event.status = OutboxStatus.failed
                 event.last_error = f"Unknown event type {event.event_type}"
                 continue
-            version_id = event.payload["version_id"]
-            version = session.get(DocumentVersion, event.aggregate_id)
-            document = session.get(Document, version.document_id) if version else None
             try:
-                if version is not None and version.status == DocumentStatus.uploaded:
-                    version.status = DocumentStatus.queued
-                    # Announce before enqueueing so "queued" can never arrive after the worker's "processing".
-                    publish(
-                        str(document.business_id),
-                        {
-                            "type": "document.status",
-                            "business_id": str(document.business_id),
-                            "document_id": str(document.id),
-                            "version_id": str(version.id),
-                            "status": DocumentStatus.queued.value,
-                            "chunk_count": 0,
-                            "error": None,
-                        },
-                    )
-                enqueue(version_id)
+                if event.event_type == INGEST_EVENT:
+                    _dispatch_ingest(session, event, enqueue, publish)
+                else:
+                    purge(list(event.payload.get("s3_keys", [])))
                 event.status = OutboxStatus.dispatched
                 event.dispatched_at = now
                 dispatched += 1
-            except Exception as exc:  # broker unavailable: keep the row and back off
+            except Exception as exc:  # broker or S3 unavailable: keep the row and back off
                 event.attempts += 1
                 event.last_error = str(exc)[:1000]
-                if version is not None and version.status == DocumentStatus.queued:
-                    version.status = DocumentStatus.uploaded
                 if event.attempts >= MAX_ATTEMPTS:
                     event.status = OutboxStatus.failed
-                    if version is not None:
-                        version.status = DocumentStatus.failed
-                        version.error = "Could not schedule processing"
                 else:
                     event.available_at = now + timedelta(seconds=backoff_seconds(event.attempts))
                 logger.warning("Dispatch of outbox %s failed (attempt %d): %s", event.id, event.attempts, exc)

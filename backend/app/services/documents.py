@@ -14,16 +14,18 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.errors import DomainError, NotFound
 from app.models.knowledge import Document, DocumentStatus, DocumentVersion, OutboxEvent
+from app.realtime.channels import publish_business_event
 from app.services.storage import S3Storage
 
 logger = logging.getLogger(__name__)
 
 INGEST_EVENT = "document.ingest"
+PURGE_EVENT = "document.purge_s3"  # payload: {"document_id", "business_id", "s3_keys": [...]}
 
 
 @dataclass(frozen=True)
@@ -189,6 +191,47 @@ async def upload_document(
         raise
     await session.refresh(document)
     return _out(document, version)
+
+
+async def delete_document(
+    session: AsyncSession, redis, *, business_id: uuid.UUID, document_id: uuid.UUID
+) -> dict:
+    """Remove a document everywhere, in a safe order.
+
+    1) One Postgres transaction deletes the document (versions and chunks go with it through the FK cascades, so the
+       retrieval pipeline stops seeing it immediately) and writes an outbox event listing the S3 keys.
+    2) The dispatcher deletes the S3 objects from that event with retries and backoff, so a failed or interrupted
+       S3 call can never leave orphaned files; nothing in the database references them any more.
+    An ingestion task still running for one of these versions finds no row to update and stops.
+    """
+    document = await session.scalar(
+        select(Document).where(Document.id == document_id, Document.business_id == business_id).with_for_update()
+    )
+    if document is None:
+        raise NotFound("Document not found")
+    keys = list(await session.scalars(select(DocumentVersion.s3_key).where(DocumentVersion.document_id == document_id)))
+    filename = document.filename
+    session.add(
+        OutboxEvent(
+            event_type=PURGE_EVENT,
+            aggregate_id=document_id,
+            payload={"document_id": str(document_id), "business_id": str(business_id), "s3_keys": keys},
+        )
+    )
+    await session.execute(delete(Document).where(Document.id == document_id))
+    await session.commit()
+
+    event = {
+        "type": "document.deleted",
+        "business_id": str(business_id),
+        "document_id": str(document_id),
+        "filename": filename,
+    }
+    try:
+        await publish_business_event(redis, str(business_id), event)
+    except Exception:  # the deletion is done; a missed live update only costs a page refresh
+        logger.exception("Could not publish document.deleted for %s", document_id)
+    return event
 
 
 async def list_documents(session: AsyncSession, business_id: uuid.UUID) -> list[DocumentOut]:

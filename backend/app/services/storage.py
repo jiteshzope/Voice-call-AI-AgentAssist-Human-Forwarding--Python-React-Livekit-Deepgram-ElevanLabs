@@ -56,6 +56,12 @@ class S3Storage:
     def delete_object(self, key: str) -> None:
         self.client.delete_object(Bucket=self.bucket, Key=key)
 
+    def delete_objects(self, keys: list[str]) -> None:
+        """Delete several objects; a missing object is not an error (S3 DELETE is idempotent), so a retried purge
+        after a partial failure simply finishes the remaining keys."""
+        for key in keys:
+            self.client.delete_object(Bucket=self.bucket, Key=key)
+
     def get_object_bytes(self, key: str) -> bytes:
         return self.client.get_object(Bucket=self.bucket, Key=key)["Body"].read()
 
