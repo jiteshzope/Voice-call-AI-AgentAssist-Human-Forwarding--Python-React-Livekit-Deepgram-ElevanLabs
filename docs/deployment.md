@@ -6,12 +6,15 @@ Vercel (React SPA)  ──HTTPS/WSS──►  Railway  api         FastAPI (publ
                                              ingestion   Celery worker (documents → S3 → embeddings)
                                              dispatcher  outbox → Celery
                                              Redis       presence, pub/sub, Celery broker
+                                             alloy       OpenTelemetry collector (+ volume) ──HTTPS──► Grafana Cloud
                                     Neon Postgres + pgvector · AWS S3 · LiveKit Cloud · Deepgram · ElevenLabs · OpenAI
 ```
 
-All four backend services are built from the same `backend/Dockerfile`; only the start command differs. Everything
-is configured in the dashboards. (Railway's `railway.json` config-as-code is deprecated, so the repository has none.)
-Configuration is environment variables only: `secrets.txt` never goes into the image or the repository.
+The four Python services are built from the same `backend/Dockerfile`; only the start command differs. They send
+traces, metrics and logs (OpenTelemetry, OTLP) to the private `alloy` service, which forwards them to Grafana Cloud
+(§1.5). Everything is configured in the dashboards. (Railway's `railway.json` config-as-code is deprecated, so the
+repository has none.) Configuration is environment variables only: `secrets.txt` never goes into the image or the
+repository.
 
 Neon is already prepared (extensions, migrations, demo data) with `app.scripts.neon_setup`; see the appendix for
 a new database.
@@ -30,8 +33,10 @@ a new database.
    cd backend
    uv run python -m app.scripts.deploy_env --vercel-url https://<name>.vercel.app
    ```
-   This writes `.deploy/railway-api.env`, `railway-voice.env`, `railway-ingestion.env`, `railway-dispatcher.env`
-   and `vercel.env` at the repository root. You paste each file into the matching dashboard below.
+   This writes `.deploy/railway-api.env`, `railway-voice.env`, `railway-ingestion.env`, `railway-dispatcher.env`,
+   `railway-alloy.env` and `vercel.env` at the repository root. You paste each file into the matching dashboard
+   below. The alloy block needs the Grafana Cloud values from §1.5 in `secrets.txt` first (it prints `fill in: …`
+   until they are there; the other services deploy fine without them, they just buffer nothing useful).
 
 ## 1. Railway
 
@@ -64,6 +69,9 @@ Then per service:
 | `voice` | `python -m app.workers.voice_agent start` | no domain · give it at least **1 GB** memory if your plan has limits (≈640 MB idle; each call adds a process) | `.deploy/railway-voice.env` |
 | `ingestion` | `celery -A app.workers.celery_app worker -Q ingestion --concurrency 2 --loglevel INFO` | no domain | `.deploy/railway-ingestion.env` |
 | `dispatcher` | `python -m app.workers.dispatcher` | no domain · 1 replica is enough | `.deploy/railway-dispatcher.env` |
+| `alloy` | *(leave empty: the image's entrypoint)* | Source → **Root Directory** `/infra/alloy`, Watch Paths `/infra/alloy/**` · no domain · **Volume** mounted at `/var/lib/alloy` (Settings → Volumes, 1 GB is plenty) · exactly 1 replica (Railway forbids replicas on a service with a volume) | `.deploy/railway-alloy.env` |
+
+The name `alloy` matters too: the other services send telemetry to `http://${{alloy.RAILWAY_PRIVATE_DOMAIN}}:4318`.
 
 To paste variables: service → **Variables** → **Raw Editor** → paste the whole file → **Update Variables**.
 Railway collects changes as staged changes; click **Deploy** (top of the canvas) to apply them.
@@ -89,15 +97,58 @@ voice job still ends the call when the caller leaves during the AI phase, and th
 
 ### 1.4 Deploy and check
 1. Deploy `api` first. Its pre-deploy step runs `alembic upgrade head`; this does nothing on the prepared Neon
-   database, but it applies future migrations automatically. Then deploy `dispatcher`, `ingestion` and `voice`.
+   database, but it applies future migrations automatically. Then deploy `dispatcher`, `ingestion`, `voice` and
+   `alloy`.
 2. Check:
    - `https://<api-domain>/api/health` → `{"status":"ok","database":"ok","redis":"ok",…}`
    - `voice` logs show `registered worker` with `agent_name: egroup-receptionist-prod`
    - `ingestion` logs show `celery@… ready.`; `dispatcher` logs show `Outbox dispatcher started`
+   - every Python service logs `Telemetry enabled: voiceai-<service> -> http://alloy.railway.internal:4318`
+   - `alloy` logs show `Starting HTTP server … endpoint=[::]:4318` and no `Exporting failed` lines (one at start-up
+     while the private network comes up is harmless; it retries)
 3. Copy the api's public URL and regenerate the frontend block with it (the tokens stay the same):
    ```
    uv run python -m app.scripts.deploy_env --vercel-url https://<name>.vercel.app --api-url https://<api-domain>
    ```
+
+### 1.5 Telemetry: Alloy → Grafana Cloud (keys to obtain)
+The Python services never hold Grafana credentials. They send OTLP over Railway's private network to `alloy`
+(`infra/alloy/config.alloy`), which strips anything that looks like personal or secret data, batches, and forwards
+to Grafana Cloud with basic auth. Pending exports wait in a file-backed queue on the volume, so a Grafana Cloud
+outage of up to an hour (`RETRY_MAX_ELAPSED`) or an Alloy restart loses nothing already accepted.
+
+1. **Grafana Cloud account and stack.** grafana.com → *Create free account* → create a stack (pick the region closest
+   to Railway, e.g. EU). The free tier (10k metric series, 50 GB logs, 50 GB traces per month) is far more than this
+   project produces.
+2. **OTLP endpoint and instance id.** In the Grafana Cloud portal (grafana.com → *My Account*) open your stack →
+   on the **OpenTelemetry** tile click **Configure** (equivalently, in Grafana: *Connections → Add new connection →
+   OpenTelemetry (OTLP)*). The page shows:
+   - `OTEL_EXPORTER_OTLP_ENDPOINT`, of the form `https://otlp-gateway-<region>.grafana.net/otlp` → `secrets.txt`
+     key `GRAFANA_CLOUD_OTLP_ENDPOINT`
+   - the **Instance ID** (a number, the basic-auth username) → `GRAFANA_CLOUD_INSTANCE_ID`
+3. **Access policy token** (the basic-auth password). Either click **Generate now** on that same page, or create it
+   by hand: portal → *Security → Access Policies → Create access policy* → realm: your stack, scopes
+   **metrics:write, logs:write, traces:write** → *Create* → *Add token* → name it `railway-alloy`, no expiry (or a
+   long one you will rotate) → copy the token once → `GRAFANA_CLOUD_API_TOKEN`. Write scopes only: this token can
+   push data, never read it.
+4. Re-run `app.scripts.deploy_env` (step 0.3) and paste `.deploy/railway-alloy.env` into the `alloy` service's
+   variables. The four Python services' blocks already contain `OTEL_EXPORTER_OTLP_ENDPOINT` and
+   `DEPLOYMENT_ENVIRONMENT=production`.
+5. **Dashboards.** In your Grafana Cloud stack: *Dashboards → New → Import → Upload JSON file* for each file in
+   `infra/grafana/dashboards/cloud/` and pick the stack's Prometheus, Loki and Tempo data sources when asked
+   (`grafanacloud-<stack>-prom`, `-logs`, `-traces`). The dependency panels need Tempo's span metrics: stack →
+   *Tempo → Configuration → Metrics generator → enable span metrics (and service graphs)*.
+6. **Check.** Grafana → Explore → Tempo → `{ resource.service.namespace = "voiceai" }` lists traces; Loki →
+   `{service_namespace="voiceai"}`; Prometheus → `voiceai_calls_started_total`. Start a simulated call and upload a
+   document: the two dashboards fill within a minute.
+
+Rotating the token later: create a new token (step 3), update `GRAFANA_CLOUD_API_TOKEN` on `alloy`, redeploy, then
+delete the old token in the portal. A wrong or expired token shows up in the alloy logs as `Exporting failed …
+401` and in the *Service health* dashboard's "Alloy export queue" panel (queue grows, then `send_failed` counts).
+
+What never reaches Grafana: phone numbers, transcripts, audio, document text, tokens, auth headers, WebSocket
+tickets. The services drop them at the source (`backend/app/telemetry/redaction.py`, LiveKit's provider runs
+with `allow_pii=False`) and Alloy deletes the same attribute families once more.
 
 ## 2. Vercel
 1. vercel.com → **Add New…** → **Project** → import the same GitHub repository.
@@ -164,6 +215,13 @@ uses. Only the api checks `JWT_SECRET` and `CORS_ORIGINS`; the voice worker chec
 | `DEEPGRAM_API_KEY` / `ELEVEN_API_KEY` | | ✓ | | | from `secrets.txt` (`ELEVEN_VOICE_ID` optional) |
 | `VOICE_LLM_PROVIDER` / `VOICE_LLM_MODEL` / `VOICE_LLM_REASONING_EFFORT` | | ✓ | | | `openai` / `gpt-5-nano` / `low` |
 | `VOICE_IDLE_PROCESSES` | | ✓ | | | `2` prewarmed call processes (more spawn on demand) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | ✓ | ✓ | ✓ | ✓ | `http://${{alloy.RAILWAY_PRIVATE_DOMAIN}}:4318` (unset = telemetry off) |
+| `DEPLOYMENT_ENVIRONMENT` | ✓ | ✓ | ✓ | ✓ | `production` (resource attribute / Grafana label) |
+
+The `alloy` service (`.deploy/railway-alloy.env`): `GRAFANA_CLOUD_OTLP_ENDPOINT`, `GRAFANA_CLOUD_INSTANCE_ID`,
+`GRAFANA_CLOUD_API_TOKEN` (§1.5), `ALLOY_QUEUE_DIR=/var/lib/alloy/queue`, `ALLOY_MEMORY_LIMIT_MIB=400`; optional
+`RETRY_MAX_ELAPSED` (`1h`). Optional on the Python services: `OTEL_TRACES_SAMPLER_ARG` (`1.0`, ratio of root
+traces kept), `OTEL_METRIC_EXPORT_INTERVAL_S` (`15`), `OTEL_SERVICE_NAME` (overrides `voiceai-<service>`).
 
 `APP_ENV=production` is the image default. Optional: `HANDOFF_OFFER_TIMEOUT_S` (20), `HANDOFF_JOIN_TIMEOUT_S` (45),
 `PARTICIPANT_REJOIN_GRACE_S` (20), `CALL_MAX_DURATION_S` (14400), `CALL_START_LIMIT_PER_IP_PER_MINUTE` (10),
@@ -182,6 +240,11 @@ uses. Only the api checks `JWT_SECRET` and `CORS_ORIGINS`; the voice worker chec
 | A caller or receptionist closed their tab, but the call stays active and the receptionist stays busy | The LiveKit webhook (step 1.3) is not configured or rejected: check the api log for `Rejected LiveKit webhook` |
 | Agent answers, but bookings/handoff fail | voice → api private call failed: check `INTERNAL_API_BASE_URL`, `INTERNAL_API_TOKEN`, and that the API service is named `api` |
 | First call after a voice deploy logs `eot prediction timed out` once | cold turn detector; the turn is still committed and later calls are unaffected |
+| A service logs `Telemetry disabled` | `OTEL_EXPORTER_OTLP_ENDPOINT` missing from that service's variables |
+| Nothing arrives in Grafana Cloud, alloy logs `Exporting failed … 401` | wrong `GRAFANA_CLOUD_INSTANCE_ID` / `GRAFANA_CLOUD_API_TOKEN`, or the token lacks the write scopes (§1.5) |
+| alloy logs `Exporting failed … no such host` / `connection refused` | `GRAFANA_CLOUD_OTLP_ENDPOINT` wrong; it must end in `/otlp` and start with `https://otlp-gateway-` |
+| Python logs `Failed to export … alloy.railway.internal` | the collector service is not named `alloy`, is not deployed, or sleeps (Serverless must be off) |
+| Metrics appear, traces do not (or the reverse) | the token has only some of metrics:write / logs:write / traces:write |
 
 ## Notes
 - uvicorn listens on `::` (IPv6 and IPv4), so the private network works in both dual-stack and older IPv6-only
@@ -191,6 +254,11 @@ uses. Only the api checks `JWT_SECRET` and `CORS_ORIGINS`; the voice worker chec
 - Latency: put `voice` close to the LiveKit/OpenAI/ElevenLabs edge you use. The F13 run from India measured a
   3.8–4.4 s median speech-end → reply.
 - Measured memory (idle): api ≈270 MB, dispatcher ≈70 MB, ingestion ≈150 MB, voice ≈640 MB. The image is ≈1.2 GB.
+  Alloy idles around 150 MB and is capped at `ALLOY_MEMORY_LIMIT_MIB` for buffered telemetry.
+- Telemetry identity: `service.instance.id` is `<replica>:<pid>`, so each uvicorn worker, Celery child and LiveKit
+  job process reports its own series. Voice job processes are per call, so the metric series count grows with the
+  number of calls (they stop being "active" a few minutes after the call); fine at this project's scale, and
+  something to aggregate in Alloy before it matters.
 
 ## Appendix: preparing a new Neon database
 1. Create the Neon project (region close to Railway). Copy the **pooled** connection string (host contains

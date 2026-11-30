@@ -48,7 +48,8 @@ def test_deploy_env_blocks_give_each_service_what_it_checks_and_uses() -> None:
         _env_file=None, neon_database_url="postgresql://u:p@ep-a-pooler.neon.tech/db?sslmode=require",
         openai_api_key="sk-x", livekit_url="wss://x.livekit.cloud", livekit_api_key="k", livekit_api_secret="s",
         deepgram_api_key="d", eleven_api_key="e", aws_access_key_id="a", aws_secret_access_key="b",
-        s3_bucket_name="bucket",
+        s3_bucket_name="bucket", grafana_cloud_otlp_endpoint="https://otlp-gateway-prod-eu-west-2.grafana.net/otlp",
+        grafana_cloud_instance_id="123456", grafana_cloud_api_token="glc_x",
     )
     blocks = build_blocks(settings, jwt_secret="j" * 64, internal_token="t" * 48,
                           vercel_url="https://app.vercel.app/", api_url="https://api-production.up.railway.app")
@@ -60,7 +61,18 @@ def test_deploy_env_blocks_give_each_service_what_it_checks_and_uses() -> None:
     assert voice["AGENT_NAME"] == api["AGENT_NAME"] != "egroup-receptionist"
     assert api["CORS_ORIGINS"] == "https://app.vercel.app" and api["DB_POOLER_MODE"] == "transaction"
     assert voice["INTERNAL_API_BASE_URL"] == "http://${{api.RAILWAY_PRIVATE_DOMAIN}}:8000" and api["PORT"] == "8000"
-    assert set(blocks["railway-dispatcher"]) == {"DATABASE_URL", "DB_POOLER_MODE", "REDIS_URL"}
+    assert set(blocks["railway-dispatcher"]) == {
+        "DATABASE_URL", "DB_POOLER_MODE", "REDIS_URL", "OTEL_EXPORTER_OTLP_ENDPOINT", "DEPLOYMENT_ENVIRONMENT",
+    }
+    # AC-T8: every Python service sends OTLP to the private Alloy service; Alloy alone holds the Grafana Cloud keys.
+    for name in ("railway-api", "railway-voice", "railway-ingestion", "railway-dispatcher"):
+        assert blocks[name]["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://${{alloy.RAILWAY_PRIVATE_DOMAIN}}:4318"
+        assert blocks[name]["DEPLOYMENT_ENVIRONMENT"] == "production"
+        assert not any(k.startswith("GRAFANA_CLOUD") for k in blocks[name])
+    alloy = blocks["railway-alloy"]
+    assert alloy["GRAFANA_CLOUD_OTLP_ENDPOINT"].startswith("https://otlp-gateway-")
+    assert alloy["GRAFANA_CLOUD_INSTANCE_ID"] == "123456" and alloy["GRAFANA_CLOUD_API_TOKEN"] == "glc_x"
+    assert alloy["ALLOY_QUEUE_DIR"] == "/var/lib/alloy/queue"
     assert blocks["vercel"] == {"VITE_API_BASE_URL": "https://api-production.up.railway.app",
                                 "VITE_WS_BASE_URL": "wss://api-production.up.railway.app", "VITE_DEMO_PREFILL": "false"}
     assert not [k for block in blocks.values() for k, v in block.items() if v == MISSING]

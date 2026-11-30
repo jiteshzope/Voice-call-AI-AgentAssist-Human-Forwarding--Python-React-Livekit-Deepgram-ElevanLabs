@@ -19,6 +19,7 @@ real: browser ⇄ LiveKit ⇄ Python agent (Deepgram → gpt-5-nano → ElevenLa
 | Resilience | Every waiting state has a Redis deadline (offer, join, AI stop, rejoin grace); LiveKit webhooks end or re-route calls when a caller, receptionist or the agent drops out; a reaper closes stale calls; the voice job shuts down cleanly on startup failure, supersession or lost supervision |
 | Knowledge | Upload → S3 → transactional outbox → Celery → heading-aware chunks → pgvector + full-text → hybrid retrieval (RRF) with cited answers |
 | Realtime | WebSockets with one-time tickets, per-process socket registries, Redis presence + pub/sub routing |
+| Observability | OpenTelemetry in every Python process: one trace per document (upload → outbox → Celery → ingestion stages) and per call (API ↔ voice worker, STT/LLM/TTS spans), domain metrics (handoff time-to-human, reply latency, outbox/queue lag, tool errors), logs with trace ids; `grafana/otel-lgtm` locally, Grafana Alloy (volume-backed queue) → Grafana Cloud on Railway; three provisioned dashboards |
 
 ## Demo accounts (seeded)
 | Role | Email | Password |
@@ -40,6 +41,7 @@ environment variable.
 ## Run locally
 ```bash
 docker compose up -d postgres redis                  # Postgres+pgvector :55432, Redis :46379
+docker compose up -d observability                   # optional: Grafana :3000 (admin/admin), OTLP :4318
 cd backend && uv sync
 uv run alembic upgrade head && uv run python -m app.scripts.seed --with-slots
 uv run python -m app.scripts.devstack --voice        # 2× FastAPI (:8000, :8001), dispatcher, Celery, voice worker
@@ -48,6 +50,11 @@ cd ../frontend && npm install && npm run dev         # http://localhost:5173
 `devstack --e2e` resets a separate `voiceai_e2e` database and mocks the LLM/embeddings; add `--live` to use the real
 models with that fresh database. To see cross-process routing through a load balancer:
 `devstack --host 0.0.0.0` + `docker compose --profile lb up -d nginx` (port 58080).
+
+Telemetry: when the `observability` container answers on 4318, `devstack` points every process at it and Grafana
+shows the *Voice AI* folder (Calls & handoff · Knowledge ingestion · Service health; `infra/grafana`). Without the
+container, telemetry is off. Design and acceptance criteria: [docs/plan/telemetry.md](docs/plan/telemetry.md);
+production wiring (Alloy on Railway → Grafana Cloud): [docs/deployment.md §1.5](docs/deployment.md).
 
 ## Tests
 ```bash

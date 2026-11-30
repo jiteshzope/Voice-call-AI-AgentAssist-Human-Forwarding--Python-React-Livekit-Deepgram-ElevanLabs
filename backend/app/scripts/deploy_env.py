@@ -1,4 +1,5 @@
-"""Write ready-to-paste variable blocks for the four Railway services and the Vercel project into `.deploy/`.
+"""Write ready-to-paste variable blocks for the five Railway services (api, voice, ingestion, dispatcher, alloy) and
+the Vercel project into `.deploy/`.
 
     uv run python -m app.scripts.deploy_env --vercel-url https://<project>.vercel.app [--api-url https://<api domain>]
 
@@ -20,9 +21,10 @@ GENERATED = OUT_DIR / "generated-secrets.env"
 MISSING = "<set me>"
 API_DOMAIN_PLACEHOLDER = "<api-domain>"
 
-# Railway reference variables: resolved by Railway when the services are named Redis and api.
+# Railway reference variables: resolved by Railway when the services are named Redis, api and alloy.
 REDIS_REF = "${{Redis.REDIS_URL}}"
 API_PRIVATE_URL = "http://${{api.RAILWAY_PRIVATE_DOMAIN}}:8000"
+ALLOY_OTLP_URL = "http://${{alloy.RAILWAY_PRIVATE_DOMAIN}}:4318"  # the private OpenTelemetry collector
 PROD_AGENT_NAME = "egroup-receptionist-prod"  # differs from local dev so LiveKit never routes prod calls to a laptop
 
 
@@ -47,9 +49,12 @@ def build_blocks(
         "AGENT_NAME": PROD_AGENT_NAME,
     }
     openai = {"OPENAI_API_KEY": secret("openai_api_key")}
+    # Every Python service exports traces, metrics and logs to the private Alloy service (same variables each).
+    telemetry = {"OTEL_EXPORTER_OTLP_ENDPOINT": ALLOY_OTLP_URL, "DEPLOYMENT_ENVIRONMENT": "production"}
 
     api_domain = (api_url or f"https://{API_DOMAIN_PLACEHOLDER}").rstrip("/").removeprefix("https://")
     voice = {
+        **telemetry,
         "REDIS_URL": REDIS_REF,
         "INTERNAL_API_BASE_URL": API_PRIVATE_URL,
         "INTERNAL_API_TOKEN": internal_token,
@@ -77,10 +82,20 @@ def build_blocks(
             **openai,
             "EMBEDDING_PROVIDER": "openai",
             "LLM_PROVIDER": "openai",
+            **telemetry,
         },
         "railway-voice": voice,
-        "railway-ingestion": {**database, **s3, **openai, "EMBEDDING_PROVIDER": "openai"},
-        "railway-dispatcher": database,
+        "railway-ingestion": {**database, **s3, **openai, "EMBEDDING_PROVIDER": "openai", **telemetry},
+        "railway-dispatcher": {**database, **telemetry},
+        # The Alloy collector (infra/alloy): Grafana Cloud OTLP gateway + basic-auth credentials; see
+        # docs/deployment.md §1.5 for where to get them.
+        "railway-alloy": {
+            "GRAFANA_CLOUD_OTLP_ENDPOINT": settings.grafana_cloud_otlp_endpoint or MISSING,
+            "GRAFANA_CLOUD_INSTANCE_ID": settings.grafana_cloud_instance_id or MISSING,
+            "GRAFANA_CLOUD_API_TOKEN": secret("grafana_cloud_api_token"),
+            "ALLOY_QUEUE_DIR": "/var/lib/alloy/queue",
+            "ALLOY_MEMORY_LIMIT_MIB": "400",
+        },
         "vercel": {
             "VITE_API_BASE_URL": f"https://{api_domain}",
             "VITE_WS_BASE_URL": f"wss://{api_domain}",
