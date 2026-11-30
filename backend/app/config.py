@@ -184,6 +184,20 @@ class Settings(BaseSettings):
     call_start_limit_global_per_minute: int = 60  # the client IP behind a proxy can be spoofed; bound the total too
     outbox_poll_interval_s: float = 1.0
 
+    # Telemetry (OpenTelemetry). Unset endpoint = telemetry off (tests, laptops without the otel-lgtm container).
+    # Locally: http://127.0.0.1:4318 (grafana/otel-lgtm); on Railway: http://alloy.railway.internal:4318.
+    otel_exporter_otlp_endpoint: str | None = None
+    otel_exporter_otlp_headers: str | None = None  # "k=v,k2=v2"; only when sending to Grafana Cloud directly
+    otel_service_name: str | None = None  # overrides the default voiceai-<api|voice|ingestion|dispatcher>
+    otel_traces_sampler_arg: float = 1.0  # parent-based ratio of root traces kept (1.0 = everything)
+    otel_metric_export_interval_s: int = 15
+    deployment_environment: str | None = None  # resource attribute; defaults to APP_ENV
+    # Grafana Cloud credentials for the Alloy service on Railway (read by deploy_env only; the Python services never
+    # talk to Grafana Cloud directly).
+    grafana_cloud_otlp_endpoint: str | None = None  # https://otlp-gateway-<region>.grafana.net/otlp
+    grafana_cloud_instance_id: str | None = None
+    grafana_cloud_api_token: SecretStr | None = None
+
     @classmethod
     def settings_customise_sources(
         cls,

@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from opentelemetry import trace
 from redis.asyncio import Redis
 from sqlalchemy import any_, literal, select
 
@@ -33,8 +34,11 @@ from app.models.identity import Business, ReceptionistAssignment, ReceptionistPr
 from app.realtime.channels import busy_key, call_key, presence_key, voice_channel
 from app.realtime.presence import notify_connection, notify_user
 from app.services.calls import record_event
+from app.telemetry import metrics as tm
+from app.telemetry.context import with_trace
 
 logger = logging.getLogger(__name__)
+tracer = trace.get_tracer("voiceai.handoff")
 
 DEADLINES_KEY = "handoff:deadlines"
 BUSY_SAFETY_TTL_S = 4 * 3600
@@ -188,13 +192,24 @@ class HandoffService:
 
     # ---------- helpers ----------
 
-    async def _db_update(self, call_id: str, event: str | None, data: dict | None = None, **fields) -> None:
+    async def _db_update(
+        self, call_id: str, event: str | None, data: dict | None = None, *, completed_how: str | None = None, **fields
+    ) -> None:
         """Mirror a Redis transition into Postgres. An ended call is never resurrected: Redis decides the live
-        state atomically, so a late mirror of an earlier transition must not undo the terminal status."""
+        state atomically, so a late mirror of an earlier transition must not undo the terminal status.
+
+        `completed_how` marks the transition to human_active and records how long the caller waited since the
+        handoff was requested (the Call row holds `handoff_requested_at`)."""
         async with self.state.sessionmaker() as session:
             call = await session.get(Call, uuid.UUID(call_id), with_for_update=True)
             if call is None:
                 return
+            if completed_how is not None:
+                tm.handoff_completed.add(1, {"how": completed_how})
+                if call.handoff_requested_at is not None:
+                    waited = (_now() - call.handoff_requested_at).total_seconds()
+                    tm.handoff_time_to_human.record(waited, {"how": completed_how})
+                    trace.get_current_span().set_attribute("handoff.time_to_human_s", waited)
             if call.status == CallState.ended.value:
                 fields.pop("status", None)
                 fields.pop("assigned_receptionist_id", None)
@@ -224,7 +239,8 @@ class HandoffService:
 
     async def _notify_voice(self, call: dict[str, str], payload: dict[str, Any]) -> None:
         if call.get("voice_session_id"):
-            await self.redis.publish(voice_channel(call["voice_session_id"]), json.dumps(payload))
+            # with_trace: the voice session links its reaction to the API span that caused it.
+            await self.redis.publish(voice_channel(call["voice_session_id"]), json.dumps(with_trace(payload)))
 
     async def _add_deadline(self, kind: str, call_id: str, handoff_id: str | None, in_seconds: float) -> None:
         await self.redis.zadd(DEADLINES_KEY, {deadline_member(kind, call_id, handoff_id): time.time() + in_seconds})
@@ -232,18 +248,48 @@ class HandoffService:
     # ---------- AI side ----------
 
     async def worker_ready(self, call_id: str, voice_session_id: str) -> bool:
-        ok = await self.redis.eval(WORKER_READY, 1, call_key(call_id), voice_session_id)
-        if ok:
-            async with self.state.sessionmaker() as session:
-                call = await session.get(Call, uuid.UUID(call_id), with_for_update=True)
-                if call is not None and call.status == CallState.initiated.value:
-                    call.status = CallState.ai_active.value
-                    call.ai_connected_at = _now()
-                await record_event(session, uuid.UUID(call_id), "ai_connected", {"voice_session_id": voice_session_id})
-                await session.commit()
-        return bool(ok)
+        with tracer.start_as_current_span(
+            "call.worker_ready", attributes={"call_id": call_id, "voice_session_id": voice_session_id}
+        ) as span:
+            ok = await self.redis.eval(WORKER_READY, 1, call_key(call_id), voice_session_id)
+            span.set_attribute("call.registered", bool(ok))
+            if ok:
+                async with self.state.sessionmaker() as session:
+                    call = await session.get(Call, uuid.UUID(call_id), with_for_update=True)
+                    if call is not None and call.status == CallState.initiated.value:
+                        call.status = CallState.ai_active.value
+                        call.ai_connected_at = _now()
+                        # "Call start → worker ready": the time the caller listened to ringing before the AI could
+                        # possibly greet them.
+                        latency = (call.ai_connected_at - call.started_at).total_seconds()
+                        tm.call_ai_connect_latency.record(latency)
+                        span.set_attribute("call.ai_connect_latency_s", latency)
+                    await record_event(
+                        session, uuid.UUID(call_id), "ai_connected", {"voice_session_id": voice_session_id}
+                    )
+                    await session.commit()
+            return bool(ok)
 
     async def request_handoff(
+        self, call_id: str, *, reason: str, preferred_language: str | None, customer_concern: str | None
+    ) -> HandoffResult:
+        with tracer.start_as_current_span(
+            "handoff.request", attributes={"call_id": call_id, "handoff.preferred_language": preferred_language or ""}
+        ) as span:
+            result = await self._request_handoff(
+                call_id, reason=reason, preferred_language=preferred_language, customer_concern=customer_concern
+            )
+            span.set_attribute("handoff.result", result.status)
+            if result.handoff_id:
+                span.set_attribute("handoff_id", result.handoff_id)
+            if result.reason:
+                span.set_attribute("handoff.failure_reason", result.reason)
+            tm.handoff_requests.add(1, {"result": result.status})
+            if result.status == "no_receptionist_available":  # nobody to ring at all; later exhaustion counts in _fail
+                tm.handoff_failed.add(1, {"reason": result.reason or "none_available"})
+            return result
+
+    async def _request_handoff(
         self, call_id: str, *, reason: str, preferred_language: str | None, customer_concern: str | None
     ) -> HandoffResult:
         call = await self.redis.hgetall(call_key(call_id))
@@ -276,6 +322,16 @@ class HandoffService:
         return await self.offer_next(call_id)
 
     async def offer_next(self, call_id: str) -> HandoffResult:
+        with tracer.start_as_current_span("handoff.offer_next", attributes={"call_id": call_id}) as span:
+            result = await self._offer_next(call_id, span)
+            span.set_attribute("handoff.result", result.status)
+            if result.handoff_id:
+                span.set_attribute("handoff_id", result.handoff_id)
+            if result.reason:
+                span.set_attribute("handoff.failure_reason", result.reason)
+            return result
+
+    async def _offer_next(self, call_id: str, span: trace.Span) -> HandoffResult:
         call = await self.redis.hgetall(call_key(call_id))
         if not call or call.get("state") != CallState.ai_active.value:
             return HandoffResult("already_in_progress" if call else "ended")
@@ -284,6 +340,13 @@ class HandoffService:
         tried = await self.redis.smembers(tried_key(call_id))
         remaining = [c for c in candidates if c not in tried]
         random.shuffle(remaining)  # spread load across equally suitable receptionists
+        span.set_attributes(
+            {
+                "handoff.preferred_language": language or "",
+                "handoff.candidates": len(candidates),
+                "handoff.already_tried": len(tried),
+            }
+        )
 
         handoff_id = uuid.uuid4().hex
         deadline = time.time() + self.settings.handoff_offer_timeout_s
@@ -330,6 +393,7 @@ class HandoffService:
         return HandoffResult("no_receptionist_available", reason=reason)
 
     async def _fail(self, call_id: str, reason: str) -> None:
+        tm.handoff_failed.add(1, {"reason": reason})
         # Stored in the hash first: the voice session's reconcile loop reads it even if the pub/sub message is lost.
         await self.redis.eval(RECORD_FAILURE, 1, call_key(call_id), reason, f"{time.time():.3f}")
         call = await self.redis.hgetall(call_key(call_id))
@@ -353,6 +417,7 @@ class HandoffService:
         )
         if not released:
             return False
+        tm.handoff_offers.add(1, {"outcome": reason})  # declined | timeout | join_timeout
         await self.redis.sadd(tried_key(call_id), receptionist_id)
         await self.redis.expire(tried_key(call_id), 3600)
         await self._db_update(
@@ -407,6 +472,7 @@ class HandoffService:
                 call_id,
                 "human_active",
                 {"receptionist_id": call.get("receptionist_id"), "forced": reason},
+                completed_how=f"forced:{reason}",
                 status=CallState.human_active.value,
                 human_connected_at=_now(),
             )
@@ -474,27 +540,43 @@ class HandoffService:
         for member in await self.redis.zrangebyscore(DEADLINES_KEY, "-inf", time.time(), start=0, num=20):
             if await self.redis.zrem(DEADLINES_KEY, member) != 1:
                 continue
-            try:
-                kind, call_id, handoff_id = parse_deadline_member(member)
-                if kind == KIND_OFFER and handoff_id:
-                    done = await self.expire_offer(call_id, handoff_id)
-                elif kind == KIND_JOIN and handoff_id:
-                    done = await self.expire_join(call_id, handoff_id)
-                elif kind == KIND_AI_STOP and handoff_id:
-                    done = await self.force_human_active(call_id, handoff_id, "ai_stop_timeout") == 1
-                elif kind in (KIND_REJOIN_RECEPTIONIST, KIND_REJOIN_AGENT):
-                    done = await self.expire_rejoin(kind, call_id, handoff_id) is not None
-                else:
-                    logger.warning("Unknown deadline member %s", member)
-                    done = False
-                handled += int(bool(done))
-            except Exception:
-                logger.exception("Failed to handle expired deadline %s", member)
+            kind, call_id, handoff_id = parse_deadline_member(member)
+            with tracer.start_as_current_span(
+                "handoff.sweep",
+                attributes={"deadline.kind": kind, "call_id": call_id, "handoff_id": handoff_id or ""},
+            ) as span:
+                try:
+                    if kind == KIND_OFFER and handoff_id:
+                        done = await self.expire_offer(call_id, handoff_id)
+                    elif kind == KIND_JOIN and handoff_id:
+                        done = await self.expire_join(call_id, handoff_id)
+                    elif kind == KIND_AI_STOP and handoff_id:
+                        done = await self.force_human_active(call_id, handoff_id, "ai_stop_timeout") == 1
+                    elif kind in (KIND_REJOIN_RECEPTIONIST, KIND_REJOIN_AGENT):
+                        done = await self.expire_rejoin(kind, call_id, handoff_id) is not None
+                    else:
+                        logger.warning("Unknown deadline member %s", member)
+                        done = False
+                    span.set_attribute("deadline.acted", bool(done))
+                    tm.handoff_deadlines_expired.add(1, {"kind": kind, "acted": bool(done)})
+                    handled += int(bool(done))
+                except Exception as exc:
+                    span.record_exception(exc)
+                    span.set_status(trace.StatusCode.ERROR, "deadline handler failed")
+                    logger.exception("Failed to handle expired deadline %s", member)
         return handled
 
     # ---------- receptionist side ----------
 
     async def accept(self, call_id: str, handoff_id: str, receptionist_id: str) -> int:
+        with tracer.start_as_current_span(
+            "handoff.accept", attributes={"call_id": call_id, "handoff_id": handoff_id}
+        ) as span:
+            result = await self._accept(call_id, handoff_id, receptionist_id)
+            span.set_attribute("handoff.transition_result", result)
+            return result
+
+    async def _accept(self, call_id: str, handoff_id: str, receptionist_id: str) -> int:
         result = await self.redis.eval(
             TRANSITION,
             2,
@@ -508,6 +590,8 @@ class HandoffService:
             deadline_member(KIND_JOIN, call_id, handoff_id),
             f"{time.time() + self.settings.handoff_join_timeout_s:.3f}",
         )
+        if result == 1:
+            tm.handoff_offers.add(1, {"outcome": "accepted"})
         if result in (1, 2):
             # On an idempotent retry the Postgres mirror is written again: the first attempt may have failed after
             # the Redis transition, and `complete` relies on assigned_receptionist_id.
@@ -521,6 +605,14 @@ class HandoffService:
         return int(result)
 
     async def receptionist_ready(self, call_id: str, handoff_id: str, receptionist_id: str) -> int:
+        with tracer.start_as_current_span(
+            "handoff.receptionist_ready", attributes={"call_id": call_id, "handoff_id": handoff_id}
+        ) as span:
+            result = await self._receptionist_ready(call_id, handoff_id, receptionist_id)
+            span.set_attribute("handoff.transition_result", result)
+            return result
+
+    async def _receptionist_ready(self, call_id: str, handoff_id: str, receptionist_id: str) -> int:
         result = await self.redis.eval(
             TRANSITION,
             2,
@@ -550,6 +642,15 @@ class HandoffService:
         return int(result)
 
     async def ai_stopped(self, call_id: str, voice_session_id: str, handoff_id: str) -> int:
+        with tracer.start_as_current_span(
+            "handoff.ai_stopped",
+            attributes={"call_id": call_id, "handoff_id": handoff_id, "voice_session_id": voice_session_id},
+        ) as span:
+            result = await self._ai_stopped(call_id, voice_session_id, handoff_id)
+            span.set_attribute("handoff.transition_result", result)
+            return result
+
+    async def _ai_stopped(self, call_id: str, voice_session_id: str, handoff_id: str) -> int:
         result = await self.redis.eval(
             AI_STOPPED,
             2,
@@ -565,6 +666,7 @@ class HandoffService:
                 call_id,
                 "human_active",
                 {"receptionist_id": call.get("receptionist_id")},
+                completed_how="ai_stopped",
                 status=CallState.human_active.value,
                 human_connected_at=_now(),
             )

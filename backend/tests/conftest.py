@@ -63,6 +63,73 @@ def migrated_database() -> None:
     _reset_test_database()
 
 
+class TelemetryCapture:
+    """In-memory OpenTelemetry exporters for the whole test session (spans, metrics, logs)."""
+
+    def __init__(self, state, spans, reader, logs) -> None:
+        self.state, self.spans, self.reader, self.logs = state, spans, reader, logs
+
+    def flush(self) -> None:
+        self.state.force_flush(5.0)
+
+    def finished_spans(self, name: str | None = None, **attributes):
+        self.flush()
+        return [
+            s
+            for s in self.spans.get_finished_spans()
+            if (name is None or s.name == name) and all(s.attributes.get(k) == v for k, v in attributes.items())
+        ]
+
+    def log_records(self):
+        self.flush()
+        return [item.log_record for item in self.logs.get_finished_logs()]
+
+    def metric_points(self, name: str):
+        data = self.reader.get_metrics_data()
+        points = []
+        for rm in data.resource_metrics if data else ():
+            for sm in rm.scope_metrics:
+                for metric in sm.metrics:
+                    if metric.name == name:
+                        points.extend(metric.data.data_points)
+        return points
+
+    def counter(self, name: str, **attributes) -> float:
+        """Cumulative sum of a counter's data points whose attributes include `attributes`."""
+        return sum(
+            p.value for p in self.metric_points(name) if all(p.attributes.get(k) == v for k, v in attributes.items())
+        )
+
+    def histogram_count(self, name: str, **attributes) -> int:
+        return sum(
+            p.count for p in self.metric_points(name) if all(p.attributes.get(k) == v for k, v in attributes.items())
+        )
+
+    def clear(self) -> None:
+        self.flush()
+        self.spans.clear()
+        self.logs.clear()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def telemetry() -> Iterator[TelemetryCapture]:
+    """Real SDK, in-memory exporters: tests assert on spans, metric points and log records without a collector.
+    Must be set up before the app fixture creates the app (autouse session fixtures run first)."""
+    from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter
+    from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from app.telemetry import configure, instrument
+
+    spans, reader, logs = InMemorySpanExporter(), InMemoryMetricReader(), InMemoryLogRecordExporter()
+    state = configure("test", get_settings(), span_exporter=spans, metric_reader=reader, log_exporter=logs)
+    instrument.instrument_process()
+    instrument.instrument_celery()
+    capture = TelemetryCapture(state, spans, reader, logs)
+    yield capture
+    state.shutdown()
+
+
 @pytest.fixture(scope="session")
 def mock_s3() -> Iterator[None]:
     import boto3

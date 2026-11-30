@@ -11,6 +11,7 @@ import re
 import uuid
 from dataclasses import dataclass, field
 
+from opentelemetry import trace
 from pydantic import BaseModel
 from sqlalchemy import and_, func, literal_column, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,6 +22,8 @@ from app.models.knowledge import Document, DocumentStatus, DocumentVersion
 from app.rag.embeddings import Embedder
 
 logger = logging.getLogger(__name__)
+# Spans carry counts and timings only: the query text and the passages are the caller's data and stay out.
+tracer = trace.get_tracer("voiceai.rag")
 
 CANDIDATES_PER_RETRIEVER = 20
 RRF_K = 60
@@ -124,15 +127,26 @@ async def _retrieve_concurrently(
     instead of their sum, which matters most for the voice agent."""
 
     async def semantic() -> list[uuid.UUID]:
-        query_vector = (await embedder.aembed_texts([query]))[0]
-        if session.bind is None:  # bound through a binds map: fall back to the shared session, sequentially
-            return await _semantic(session, business_id, model, query_vector)
-        async with AsyncSession(session.bind, expire_on_commit=False) as other:
-            return await _semantic(other, business_id, model, query_vector)
+        with tracer.start_as_current_span("rag.embed_query", attributes={"embedding.model": model}):
+            query_vector = (await embedder.aembed_texts([query]))[0]
+        with tracer.start_as_current_span("rag.vector_search") as span:
+            if session.bind is None:  # bound through a binds map: fall back to the shared session, sequentially
+                ids = await _semantic(session, business_id, model, query_vector)
+            else:
+                async with AsyncSession(session.bind, expire_on_commit=False) as other:
+                    ids = await _semantic(other, business_id, model, query_vector)
+            span.set_attribute("rag.candidates", len(ids))
+            return ids
+
+    async def keyword() -> list[uuid.UUID]:
+        with tracer.start_as_current_span("rag.keyword_search") as span:
+            ids = await _keyword(session, business_id, model, query)
+            span.set_attribute("rag.candidates", len(ids))
+            return ids
 
     if session.bind is None:
-        return await semantic(), await _keyword(session, business_id, model, query)
-    return await asyncio.gather(semantic(), _keyword(session, business_id, model, query))
+        return await semantic(), await keyword()
+    return await asyncio.gather(semantic(), keyword())
 
 
 async def _load(session: AsyncSession, ids: list[uuid.UUID]) -> dict[uuid.UUID, _Candidate]:
@@ -209,6 +223,16 @@ async def search(
     rerank: bool = False,
     answer: bool = False,
 ) -> SearchResult:
+    with tracer.start_as_current_span(
+        "rag.search",
+        attributes={"business_id": str(business_id), "rag.top_k": top_k, "rag.rerank": rerank, "rag.answer": answer},
+    ) as span:
+        result = await _search(session, embedder, llm, business_id, query, top_k, rerank, answer)
+        span.set_attribute("rag.passages", len(result.passages))
+        return result
+
+
+async def _search(session, embedder, llm, business_id, query, top_k, rerank, answer) -> SearchResult:
     query = " ".join(query.split())
     model = embedder.model_name
     vector_ids, keyword_ids = await _retrieve_concurrently(session, embedder, business_id, model, query)
@@ -224,7 +248,8 @@ async def search(
             cand.score, cand.sources = fused[cid]
             candidates.append(cand)
     if rerank and candidates:
-        candidates = await _rerank(llm, query, candidates)
+        with tracer.start_as_current_span("rag.rerank", attributes={"rag.candidates": len(candidates)}):
+            candidates = await _rerank(llm, query, candidates)
     passages = [
         Passage(
             chunk_id=str(c.chunk_id),
@@ -240,5 +265,6 @@ async def search(
     ]
     result = SearchResult(query=query, passages=passages)
     if answer:
-        result.answer = await _answer(llm, query, passages)
+        with tracer.start_as_current_span("rag.answer", attributes={"rag.passages": len(passages)}):
+            result.answer = await _answer(llm, query, passages)
     return result

@@ -83,7 +83,9 @@ async def test_upload_stores_object_and_rows_atomically(client, filename, data_f
     assert len(outbox) == 1
     assert outbox[0].event_type == "document.ingest"
     assert outbox[0].status.value == "pending"
-    assert outbox[0].payload == {"document_id": doc["id"], "version_id": str(version.id), "version": 1}
+    payload = dict(outbox[0].payload)
+    assert payload.pop("trace")["traceparent"].startswith("00-")  # the dispatcher continues the upload's trace
+    assert payload == {"document_id": doc["id"], "version_id": str(version.id), "version": 1}
 
 
 @pytest.mark.parametrize(

@@ -10,6 +10,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from opentelemetry import trace
 from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,8 +21,11 @@ from app.models.calls import Call, CallEvent, CallState
 from app.models.identity import Business, BusinessPhoneNumber
 from app.realtime.channels import call_key
 from app.services import livekit_service
+from app.telemetry import metrics as tm
+from app.telemetry.context import inject_carrier
 
 logger = logging.getLogger(__name__)
+tracer = trace.get_tracer("voiceai.calls")
 
 CALL_HASH_TTL_S = 6 * 3600
 ROOM_DELETE_TIMEOUT_S = 10
@@ -70,11 +74,22 @@ async def start_call(
     number, business = row
 
     call_id = uuid.uuid4()
+    with tracer.start_as_current_span(
+        "call.start", attributes={"call_id": str(call_id), "business_id": str(business.id)}
+    ) as span:
+        result = await _start_call(session, redis, settings, call_id, number, business, customer_number)
+        span.set_attribute("livekit.room", result["roomName"])
+        tm.calls_started.add(1)
+        return result
+
+
+async def _start_call(session, redis, settings, call_id, number, business, customer_number) -> dict[str, Any]:
     room_name = livekit_service.room_name_for(str(call_id))
     customer_access_token = secrets.token_urlsafe(32)
     try:
+        # The dispatch metadata carries the trace context: the voice job links its own trace to this one.
         participant_token = livekit_service.customer_token(
-            settings, call_id=str(call_id), room_name=room_name, display_name=customer_number
+            settings, call_id=str(call_id), room_name=room_name, display_name=customer_number, trace=inject_carrier()
         )
     except livekit_service.LiveKitNotConfigured as exc:
         raise DomainError(503, str(exc)) from exc
@@ -142,12 +157,19 @@ async def end_call(app_state, call_id: uuid.UUID, reason: str) -> bool:
     state atomically; the hooks (release receptionist, notify voice session) run from that snapshot; the LiveKit room
     is deleted last so every participant is disconnected even if a hook failed.
     """
+    with tracer.start_as_current_span("call.end", attributes={"call_id": str(call_id), "call.end_reason": reason}):
+        return await _end_call(app_state, call_id, reason)
+
+
+async def _end_call(app_state, call_id: uuid.UUID, reason: str) -> bool:
     redis: Redis = app_state.redis
+    span = trace.get_current_span()
     async with app_state.sessionmaker() as session:
         call = await session.get(Call, call_id, with_for_update=True)
         if call is None:
             raise NotFound("Call not found")
         if call.status == CallState.ended.value:
+            span.set_attribute("call.already_ended", True)
             return False
         previous_state = call.status
         call.status = CallState.ended.value
@@ -156,6 +178,11 @@ async def end_call(app_state, call_id: uuid.UUID, reason: str) -> bool:
         await record_event(session, call_id, "ended", {"reason": reason, "previous_state": previous_state})
         await session.commit()
         room_name = call.room_name
+        duration_s = (call.ended_at - call.started_at).total_seconds()
+    span.set_attribute("call.previous_state", previous_state)
+    span.set_attribute("call.duration_s", duration_s)
+    tm.calls_ended.add(1, {"reason": reason, "previous_state": previous_state})
+    tm.call_duration.record(duration_s, {"reason": reason})
 
     snapshot: dict[str, str] = {}
     try:
@@ -186,6 +213,15 @@ async def reap_stale_calls(app_state) -> list[tuple[str, str]]:
     settings: Settings = app_state.settings
     if not await redis.set(REAPER_LOCK_KEY, app_state.process_id, nx=True, ex=settings.call_reaper_interval_s - 1):
         return []
+    with tracer.start_as_current_span("calls.reap") as span:
+        ended = await _reap_stale_calls(app_state)
+        span.set_attribute("calls.reaped", len(ended))
+        return ended
+
+
+async def _reap_stale_calls(app_state) -> list[tuple[str, str]]:
+    redis: Redis = app_state.redis
+    settings: Settings = app_state.settings
     now = utcnow()
     async with app_state.sessionmaker() as session:
         rows = (
@@ -208,6 +244,7 @@ async def reap_stale_calls(app_state) -> list[tuple[str, str]]:
         try:
             if await end_call(app_state, call_id, reason):
                 logger.warning("Reaper ended call %s (%s)", call_id, reason)
+                tm.calls_reaped.add(1, {"reason": reason})
                 ended.append((str(call_id), reason))
         except Exception:
             logger.exception("Reaper could not end call %s", call_id)

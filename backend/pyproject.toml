@@ -28,6 +28,15 @@ dependencies = [
     "openai>=1.55",
     "livekit-api>=1.0",
     "livekit-agents[deepgram,openai,elevenlabs,silero]>=1.2",
+    "opentelemetry-sdk>=1.45",
+    "opentelemetry-exporter-otlp-proto-http>=1.45",
+    "opentelemetry-instrumentation-fastapi>=0.66b2",
+    "opentelemetry-instrumentation-sqlalchemy>=0.66b2",
+    "opentelemetry-instrumentation-redis>=0.66b2",
+    "opentelemetry-instrumentation-celery>=0.66b2",
+    "opentelemetry-instrumentation-httpx>=0.66b2",
+    "opentelemetry-instrumentation-botocore>=0.66b2",
+    "opentelemetry-instrumentation-logging>=0.66b2",
 ]
 
 [dependency-groups]

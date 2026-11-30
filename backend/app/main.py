@@ -31,6 +31,8 @@ from app.redis_client import make_async_redis
 from app.services.calls import reap_stale_calls
 from app.services.handoff import HandoffService, call_end_hook
 from app.services.livekit_service import RoomService
+from app.telemetry import configure as configure_telemetry
+from app.telemetry import instrument as otel
 
 logger = logging.getLogger("voiceai")
 
@@ -60,20 +62,13 @@ async def _reap_stale_calls(app: FastAPI) -> None:
             logger.exception("Stale-call reaper iteration failed")
 
 
-def _configure_logging() -> None:
-    """uvicorn only configures its own loggers; without a root handler the app's INFO lines (webhook outcomes,
-    reaper actions, process start) never reach the deployment logs, only warnings do."""
-    root = logging.getLogger()
-    if not root.handlers:
-        logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(name)s: %(message)s")
-    logging.getLogger("app").setLevel(logging.INFO)
-    logging.getLogger("voiceai").setLevel(logging.INFO)
-
-
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     settings.assert_production_ready()
-    _configure_logging()
+    # Telemetry first: it also installs the root console handler (uvicorn only configures its own loggers; without
+    # it the app's INFO lines never reach the deployment logs) and the OTLP log handler when an endpoint is set.
+    configure_telemetry("api", settings)
+    otel.instrument_process()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -81,6 +76,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.settings = settings
         app.state.process_id = uuid4().hex
         app.state.engine = create_engine_for(settings)
+        otel.instrument_engine(app.state.engine)
         app.state.sessionmaker = create_sessionmaker(app.state.engine)
         app.state.redis = make_async_redis(settings.redis_url)
         app.state.room_service = RoomService(settings)
@@ -125,6 +121,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(gateway.internal_router)
     app.include_router(knowledge.router)
     app.include_router(knowledge.internal_router)
+    otel.instrument_fastapi(app)  # server spans + http.server.request.duration per route; /api/health excluded
     return app
 
 

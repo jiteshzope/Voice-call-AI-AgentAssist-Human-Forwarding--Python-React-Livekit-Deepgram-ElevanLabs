@@ -24,6 +24,7 @@ from app.models.identity import Business, ReceptionistAssignment, UserRole
 from app.realtime.channels import BUSINESS_PATTERN, api_channel, ws_ticket_key
 from app.realtime.presence import notify_user, refresh_connection, register_connection, unregister_connection
 from app.realtime.registry import Connection, ConnectionRegistry
+from app.telemetry import metrics as tm
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +86,7 @@ async def websocket_endpoint(websocket: WebSocket, ticket: str | None = Query(de
     )
     registry: ConnectionRegistry = app.state.connections
     registry.add(connection)
+    tm.ws_connections.add(1, {"role": role})
     # From here on the socket is in the registry: every exit path (including a Redis error while registering) must
     # reach the cleanup below, or this process would keep forwarding events to a dead socket.
     try:
@@ -123,6 +125,7 @@ async def websocket_endpoint(websocket: WebSocket, ticket: str | None = Query(de
         logger.exception("WebSocket %s for user %s closed on error", connection.connection_id, user_id)
     finally:
         registry.remove(connection.connection_id)
+        tm.ws_connections.add(-1, {"role": role})
         # Shielded: a disconnect can cancel this handler, but stale presence must still be removed.
         cleanup = asyncio.ensure_future(
             unregister_connection(redis, user_id=user_id, role=role, connection_id=connection.connection_id)

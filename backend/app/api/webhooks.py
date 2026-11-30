@@ -17,11 +17,13 @@ import uuid
 from fastapi import APIRouter, HTTPException, Request, status
 from livekit import api
 from livekit.protocol import models
+from opentelemetry import trace
 
 from app.errors import NotFound
 from app.services import calls as call_service
 from app.services.handoff import HandoffService
 from app.services.livekit_service import ROOM_PREFIX
+from app.telemetry import metrics as tm
 
 logger = logging.getLogger(__name__)
 
@@ -99,15 +101,25 @@ async def livekit_webhook(request: Request) -> dict:
         raise
     except Exception as exc:  # bad signature, hash mismatch, malformed body
         logger.warning("Rejected LiveKit webhook: %s", exc)
+        tm.webhooks_livekit.add(1, {"event": "unknown", "result": "rejected"})
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Invalid webhook signature") from None
 
+    span = trace.get_current_span()
+    room_name = event.room.name if event.HasField("room") else None
+    span.set_attribute("livekit.event", event.event)
+    if (call_id := call_id_from_room(room_name)) is not None:
+        span.set_attribute("call_id", str(call_id))
     if event.event not in HANDLED_EVENTS:
+        tm.webhooks_livekit.add(1, {"event": event.event, "result": "ignored"})
         return {"handled": False, "result": "ignored: event type"}
     if event.id and not await request.app.state.redis.set(
         f"webhook:livekit:{event.id}", "1", nx=True, ex=EVENT_DEDUPE_TTL_S
     ):
+        tm.webhooks_livekit.add(1, {"event": event.event, "result": "duplicate"})
         return {"handled": False, "result": "duplicate"}
 
     result = await handle_event(request.app.state, event)
-    logger.info("LiveKit %s in %s: %s", event.event, event.room.name if event.HasField("room") else "?", result)
+    span.set_attribute("webhook.result", result)
+    tm.webhooks_livekit.add(1, {"event": event.event, "result": result.split(":", 1)[0]})
+    logger.info("LiveKit %s in %s: %s", event.event, room_name or "?", result)
     return {"handled": True, "result": result}

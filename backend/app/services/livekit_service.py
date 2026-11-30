@@ -39,9 +39,15 @@ def receptionist_identity(receptionist_id: str) -> str:
     return f"receptionist-{receptionist_id}"
 
 
-def customer_token(settings: Settings, *, call_id: str, room_name: str, display_name: str) -> str:
-    """Join/publish/subscribe for this room only; joining dispatches the voice agent with the call id."""
+def customer_token(
+    settings: Settings, *, call_id: str, room_name: str, display_name: str, trace: dict[str, str] | None = None
+) -> str:
+    """Join/publish/subscribe for this room only; joining dispatches the voice agent with the call id (and the
+    call-start trace context, so the voice job can link its trace to the API's)."""
     _, key, secret = _credentials(settings)
+    metadata: dict = {"call_id": call_id}
+    if trace:
+        metadata["trace"] = trace
     return (
         api.AccessToken(key, secret)
         .with_identity(customer_identity(call_id))
@@ -53,7 +59,7 @@ def customer_token(settings: Settings, *, call_id: str, room_name: str, display_
         .with_room_config(
             api.RoomConfiguration(
                 agents=[
-                    api.RoomAgentDispatch(agent_name=settings.agent_name, metadata=json.dumps({"call_id": call_id}))
+                    api.RoomAgentDispatch(agent_name=settings.agent_name, metadata=json.dumps(metadata))
                 ]
             )
         )

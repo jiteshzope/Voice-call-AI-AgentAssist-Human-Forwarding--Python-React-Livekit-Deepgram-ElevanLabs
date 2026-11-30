@@ -13,6 +13,7 @@ import zipfile
 from dataclasses import dataclass
 from datetime import datetime
 
+from opentelemetry import trace
 from pydantic import BaseModel
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,8 +22,10 @@ from app.errors import DomainError, NotFound
 from app.models.knowledge import Document, DocumentStatus, DocumentVersion, OutboxEvent
 from app.realtime.channels import publish_business_event
 from app.services.storage import S3Storage
+from app.telemetry.context import with_trace
 
 logger = logging.getLogger(__name__)
+tracer = trace.get_tracer("voiceai.documents")
 
 INGEST_EVENT = "document.ingest"
 PURGE_EVENT = "document.purge_s3"  # payload: {"document_id", "business_id", "s3_keys": [...]}
@@ -142,7 +145,23 @@ async def upload_document(
     display_name = sanitize_filename(filename)
     document_id = uuid.uuid4()
     key = object_key(storage, business_id, document_id, 1, kind.extensions[0])
+    with tracer.start_as_current_span(
+        "document.upload",
+        attributes={
+            "document_id": str(document_id),
+            "business_id": str(business_id),
+            "document.kind": kind.name,
+            "document.size_bytes": len(data),
+        },
+    ) as span:
+        out = await _store_upload(
+            session, storage, business_id, uploaded_by, document_id, display_name, key, kind, data
+        )
+        span.set_attribute("version_id", out.version_id)
+        return out.document
 
+
+async def _store_upload(session, storage, business_id, uploaded_by, document_id, display_name, key, kind, data):
     # 1) S3 first: the object must exist before anything references it.
     await asyncio.to_thread(
         storage.put_object,
@@ -177,7 +196,8 @@ async def upload_document(
             OutboxEvent(
                 event_type=INGEST_EVENT,
                 aggregate_id=version.id,
-                payload={"document_id": str(document_id), "version_id": str(version.id), "version": 1},
+                # The trace context rides along so the dispatcher and the ingestion worker continue this trace.
+                payload=with_trace({"document_id": str(document_id), "version_id": str(version.id), "version": 1}),
             )
         )
         await session.commit()
@@ -190,7 +210,13 @@ async def upload_document(
             logger.exception("Failed to delete orphaned S3 object %s", key)
         raise
     await session.refresh(document)
-    return _out(document, version)
+    return _StoredUpload(document=_out(document, version), version_id=str(version.id))
+
+
+@dataclass
+class _StoredUpload:
+    document: DocumentOut
+    version_id: str
 
 
 async def delete_document(
@@ -204,6 +230,13 @@ async def delete_document(
        S3 call can never leave orphaned files; nothing in the database references them any more.
     An ingestion task still running for one of these versions finds no row to update and stops.
     """
+    with tracer.start_as_current_span(
+        "document.delete", attributes={"document_id": str(document_id), "business_id": str(business_id)}
+    ):
+        return await _delete_document(session, redis, business_id=business_id, document_id=document_id)
+
+
+async def _delete_document(session: AsyncSession, redis, *, business_id: uuid.UUID, document_id: uuid.UUID) -> dict:
     document = await session.scalar(
         select(Document).where(Document.id == document_id, Document.business_id == business_id).with_for_update()
     )
@@ -211,11 +244,12 @@ async def delete_document(
         raise NotFound("Document not found")
     keys = list(await session.scalars(select(DocumentVersion.s3_key).where(DocumentVersion.document_id == document_id)))
     filename = document.filename
+    trace.get_current_span().set_attribute("document.versions", len(keys))
     session.add(
         OutboxEvent(
             event_type=PURGE_EVENT,
             aggregate_id=document_id,
-            payload={"document_id": str(document_id), "business_id": str(business_id), "s3_keys": keys},
+            payload=with_trace({"document_id": str(document_id), "business_id": str(business_id), "s3_keys": keys}),
         )
     )
     await session.execute(delete(Document).where(Document.id == document_id))

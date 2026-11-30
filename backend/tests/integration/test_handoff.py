@@ -149,6 +149,8 @@ async def test_full_acknowledged_handoff_and_completion(env) -> None:
         ready = await client.post(ready_url, json={"handoff_id": handoff_id}, headers=auth(token))
         assert ready.json() == {"state": "human_connecting"}
         event = (await cap.wait_for(lambda: cap.voice_events("receptionist.ready")))[0]
+        trace_ctx = event.pop("trace")  # AC-T5: control messages carry the API span's trace context
+        assert trace_ctx["traceparent"].startswith("00-")
         assert event == {"type": "receptionist.ready", "call_id": call_id, "handoff_id": handoff_id}
         assert cap.api_payloads("call.human_active") == []  # not before the AI confirms it stopped
 
@@ -206,7 +208,10 @@ async def test_customer_hangup_during_offer_releases_receptionist(env) -> None:
     assert await env["redis"].zcard("handoff:deadlines") == 0
 
 
-async def test_voice_session_stops_via_reconciliation_when_ready_message_is_lost(env, app) -> None:
+async def test_voice_session_stops_via_reconciliation_when_ready_message_is_lost(env, app, telemetry) -> None:
+    reconciled_before = telemetry.counter(
+        "voiceai.voice.control.transitions", transition="handed_off", detected_via="reconcile"
+    )
     await online(env, "ravi")
     client = env["client"]
     r = await client.post("/api/calls/start", json={"customerPhoneNumber": "+494066969103",
@@ -244,3 +249,19 @@ async def test_voice_session_stops_via_reconciliation_when_ready_message_is_lost
         await api.aclose()
     assert timings["handed_over"] - timings["ready"] < 3.0
     assert await env["redis"].hget(call_key(call_id), "state") == "human_active"
+    # AC-T5: the missed notification is visible as a transition learned by reconciling, and the voice side's
+    # span carries the call id (the pub/sub message was dropped, so there is nothing to link to).
+    reconciled_after = telemetry.counter(
+        "voiceai.voice.control.transitions", transition="handed_off", detected_via="reconcile"
+    )
+    assert reconciled_after == reconciled_before + 1
+    [transition_span] = telemetry.finished_spans("voice.control.handed_off", call_id=call_id)
+    assert transition_span.attributes["voice.detected_via"] == "reconcile" and not transition_span.links
+    # AC-T6: the handoff spans on the API side carry the ids and the time-to-human sample was recorded.
+    assert telemetry.finished_spans("handoff.request", call_id=call_id)
+    [ready_span] = telemetry.finished_spans("handoff.receptionist_ready", call_id=call_id)
+    assert ready_span.attributes["handoff_id"] == offer["handoff_id"]
+    [stopped_span] = telemetry.finished_spans("handoff.ai_stopped", call_id=call_id)
+    assert stopped_span.attributes["handoff.transition_result"] == 1
+    assert stopped_span.attributes["handoff.time_to_human_s"] >= 0
+    assert telemetry.counter("voiceai.handoff.completed", how="ai_stopped") >= 1

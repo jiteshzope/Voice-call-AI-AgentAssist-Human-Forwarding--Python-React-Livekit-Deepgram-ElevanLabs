@@ -78,7 +78,7 @@ async def test_unregistered_number_is_not_in_service(client: httpx.AsyncClient) 
     assert (await _start(client, customer="12")).status_code == 422
 
 
-async def test_start_returns_scoped_livekit_token_with_agent_dispatch(client: httpx.AsyncClient, app) -> None:
+async def test_start_returns_scoped_livekit_token_with_agent_dispatch(client: httpx.AsyncClient, app, telemetry) -> None:
     r = await _start(client, business="+49 30 23125 100")  # spaces are normalised
     assert r.status_code == 201, r.text
     body = r.json()
@@ -94,7 +94,14 @@ async def test_start_returns_scoped_livekit_token_with_agent_dispatch(client: ht
     assert claims["video"]["roomJoin"] is True
     agents = claims["roomConfig"]["agents"]
     assert agents[0]["agentName"] == get_settings().agent_name
-    assert json.loads(agents[0]["metadata"]) == {"call_id": call_id}
+    metadata = json.loads(agents[0]["metadata"])
+    assert metadata["call_id"] == call_id
+    # AC-T5: the dispatch metadata carries the call.start trace context; the voice job links its trace to it.
+    [span] = telemetry.finished_spans("call.start", call_id=call_id)
+    version, trace_id, span_id, _flags = metadata["trace"]["traceparent"].split("-")
+    assert (version, trace_id, span_id) == ("00", f"{span.context.trace_id:032x}", f"{span.context.span_id:016x}")
+    assert span.attributes["business_id"] and span.attributes["livekit.room"] == f"call-{call_id}"
+    assert span.parent is not None  # child of the FastAPI server span for POST /api/calls/start
 
     live = await app.state.redis.hgetall(call_key(call_id))
     assert live["state"] == "initiated"
