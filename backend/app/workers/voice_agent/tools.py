@@ -5,12 +5,32 @@ from __future__ import annotations
 
 import logging
 import re
+import time
+from collections.abc import Awaitable
 from datetime import date
 
+from app.telemetry import metrics as tm
 from app.workers.voice_agent.api_client import InternalApi, InternalApiError
 from app.workers.voice_agent.prompts import LANGUAGE_NAMES
 
 logger = logging.getLogger(__name__)
+
+async def measured[T](tool: str, call: Awaitable[T]) -> T:
+    """Record `voice.tool_latency{tool}` and `voice.tool_calls{tool, outcome}` around one API round trip.
+    outcome: ok | rejected (4xx: taken slot, invalid details) | backend_error (unreachable or 5xx)."""
+    start = time.perf_counter()
+    outcome = "ok"
+    try:
+        return await call
+    except InternalApiError as exc:
+        outcome = "rejected" if 400 <= exc.status < 500 else "backend_error"
+        raise
+    except Exception:
+        outcome = "backend_error"
+        raise
+    finally:
+        tm.voice_tool_latency.record(time.perf_counter() - start, {"tool": tool})
+        tm.voice_tool_calls.add(1, {"tool": tool, "outcome": outcome})
 
 BACKEND_TROUBLE = "The booking system is not reachable right now. Apologise and offer to take a message or call back."
 
@@ -57,7 +77,7 @@ class ReceptionistTools:
         except ValueError:
             return "The date must be in YYYY-MM-DD format. Ask the caller which day they mean."
         try:
-            data = await self.api.slots_on(self.call_id, day)
+            data = await measured("get_available_slots", self.api.slots_on(self.call_id, day))
         except InternalApiError as exc:
             logger.warning("slots_on failed: %s", exc)
             return BACKEND_TROUBLE
@@ -65,7 +85,7 @@ class ReceptionistTools:
 
     async def get_next_available_slots(self) -> str:
         try:
-            data = await self.api.next_slots(self.call_id)
+            data = await measured("get_next_available_slots", self.api.next_slots(self.call_id))
         except InternalApiError as exc:
             logger.warning("next_slots failed: %s", exc)
             return BACKEND_TROUBLE
@@ -78,13 +98,16 @@ class ReceptionistTools:
     ) -> str:
         customer_email = normalize_spoken_email(customer_email) or customer_email
         try:
-            slot = await self.api.book(
-                self.call_id,
-                slot_id=slot_id,
-                customer_name=customer_name,
-                customer_email=customer_email,
-                customer_phone=customer_phone,
-                notes=notes,
+            slot = await measured(
+                "book_appointment",
+                self.api.book(
+                    self.call_id,
+                    slot_id=slot_id,
+                    customer_name=customer_name,
+                    customer_email=customer_email,
+                    customer_phone=customer_phone,
+                    notes=notes,
+                ),
             )
         except InternalApiError as exc:
             if exc.status == 409:
@@ -118,13 +141,16 @@ class ReceptionistTools:
             else:
                 self.preferred_language = preferred_language
         try:
-            result = await self.api.save_customer(
-                self.call_id,
-                name=name,
-                email=email,
-                phone=phone,
-                preferred_language=preferred_language,
-                concern=concern,
+            result = await measured(
+                "save_customer_details",
+                self.api.save_customer(
+                    self.call_id,
+                    name=name,
+                    email=email,
+                    phone=phone,
+                    preferred_language=preferred_language,
+                    concern=concern,
+                ),
             )
         except InternalApiError as exc:
             if exc.status == 422:
@@ -136,7 +162,7 @@ class ReceptionistTools:
 
     async def search_knowledge_base(self, query: str) -> str:
         try:
-            data = await self.api.search(self.business_id, query, self.call_id)
+            data = await measured("search_knowledge_base", self.api.search(self.business_id, query, self.call_id))
         except InternalApiError as exc:
             logger.warning("search failed: %s", exc)
             return "The knowledge base is not reachable. Say you will find out and offer a callback."
@@ -153,8 +179,11 @@ class ReceptionistTools:
     ) -> str:
         language = (preferred_language or self.preferred_language or "").strip().lower()[:2] or None
         try:
-            result = await self.api.request_handoff(
-                self.call_id, reason=reason, preferred_language=language, customer_concern=customer_concern
+            result = await measured(
+                "request_human_handoff",
+                self.api.request_handoff(
+                    self.call_id, reason=reason, preferred_language=language, customer_concern=customer_concern
+                ),
             )
         except InternalApiError as exc:
             logger.warning("request_handoff failed: %s", exc)

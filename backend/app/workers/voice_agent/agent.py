@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import time
 import uuid
 from collections.abc import Callable
 from typing import Any
@@ -27,14 +28,22 @@ from livekit.agents import (
     function_tool,
     llm,
 )
+from livekit.agents.telemetry import set_tracer_provider as lk_set_tracer_provider
 from livekit.agents.voice import room_io
 
 # Plugins must be imported (registered) on the main thread at module import, not lazily inside job threads.
 from livekit.plugins import deepgram, elevenlabs, openai, silero
+from opentelemetry import context as otel_context
+from opentelemetry import trace
 
 from app.config import VOICE_NEEDS, Settings, get_settings
 from app.redis_client import make_async_redis
 from app.services.livekit_service import customer_identity
+from app.telemetry import configure as configure_telemetry
+from app.telemetry import current as current_telemetry
+from app.telemetry import instrument as otel
+from app.telemetry import metrics as tm
+from app.telemetry.context import link_from
 from app.workers.voice_agent.api_client import InternalApi, InternalApiError
 from app.workers.voice_agent.control import ControlCallbacks, run_call_control
 from app.workers.voice_agent.prompts import (
@@ -47,8 +56,21 @@ from app.workers.voice_agent.prompts import (
 from app.workers.voice_agent.tools import ReceptionistTools
 
 logger = logging.getLogger("voiceai.agent")
+tracer = trace.get_tracer("voiceai.voice")
 
 HANDOVER_SPEECH_TIMEOUT_S = 4.0
+JOB_OUTCOMES = {"agent_startup_failed": "startup_failed", "agent_control_failed": "control_failed"}
+
+
+def setup_telemetry(settings: Settings) -> None:
+    """Once per OS process: the worker's main process (`build_server`) and every job process (`prewarm`)."""
+    state = configure_telemetry("voice", settings, console=False)  # LiveKit's CLI owns the console output
+    otel.instrument_process()
+    if state.enabled and state.tracer_provider is not None:
+        # LiveKit's own spans (agent_session, llm_request, tts_request, function_tool, ...) and its lk.agents.*
+        # metrics flow through our provider. allow_pii=False strips transcripts, tool payloads and room names before
+        # our exporter sees them; LiveKit Cloud's own exporter, if the project enables it, is unaffected.
+        lk_set_tracer_provider(state.tracer_provider, allow_pii=False)
 
 
 class ReceptionistAgent(Agent):
@@ -233,18 +255,36 @@ def build_session(settings: Settings, vad: Any) -> AgentSession:
 
 
 def prewarm(proc: JobProcess) -> None:
+    setup_telemetry(get_settings())  # this runs in the job process, where the exporters' threads must live
     proc.userdata["vad"] = silero.VAD.load()
 
 
 async def entrypoint(ctx: JobContext) -> None:
+    started = time.perf_counter()
     settings = get_settings()
     metadata = json.loads(ctx.job.metadata or "{}")
     call_id = metadata.get("call_id")
     if not call_id:
         logger.error("Dispatched without call_id metadata; leaving room %s", ctx.room.name)
+        tm.voice_jobs.add(1, {"outcome": "no_call_id"})
         return
 
     voice_session_id = uuid.uuid4().hex
+    # One span for the whole call, under LiveKit's job trace (so its STT/LLM/TTS spans and ours share a trace) and
+    # linked to the API's call.start span through the dispatch metadata. Attached to the context so every task
+    # spawned below (control loop, transcript recorder, tool calls) nests under it.
+    call_span = tracer.start_span(
+        "voice.call",
+        links=link_from(metadata),
+        attributes={
+            "call_id": call_id,
+            "voice_session_id": voice_session_id,
+            "livekit.room": ctx.room.name,
+            "lk.job_id": ctx.job.id,
+        },
+    )
+    otel_context.attach(trace.set_span_in_context(call_span))
+    outcome = {"value": "unknown"}
     api = InternalApi(settings.internal_api_base_url, settings.secret("internal_api_token") or "")
     redis = make_async_redis(settings.redis_url)
     background: set[asyncio.Task] = set()  # keep references: a garbage-collected task silently disappears
@@ -271,12 +311,20 @@ async def entrypoint(ctx: JobContext) -> None:
             await recorder.flush()
         await api.aclose()
         await redis.aclose()
+        call_span.set_attribute("voice.outcome", outcome["value"])
+        tm.voice_jobs.add(1, {"outcome": outcome["value"]})
+        call_span.end()
+        telemetry = current_telemetry()
+        if telemetry is not None and telemetry.enabled:
+            await asyncio.to_thread(telemetry.force_flush, 3.0)  # the job process may be recycled right after
 
     ctx.add_shutdown_callback(cleanup)
 
     async def abort(reason: str) -> None:
         """Startup failed: never leave the caller ringing into silence. Best effort, then leave the room."""
         logger.error("Call %s: aborting the AI session (%s)", call_id, reason)
+        outcome["value"] = JOB_OUTCOMES.get(reason, reason)
+        call_span.set_status(trace.StatusCode.ERROR, reason)
         with contextlib.suppress(Exception):
             await api.end_call(call_id, reason)
         ctx.shutdown(reason=reason)
@@ -318,6 +366,7 @@ async def entrypoint(ctx: JobContext) -> None:
         )
 
     async def call_ended(reason: str) -> None:
+        outcome["value"] = reason if reason in ("superseded", "lost") else "ended"
         await recorder.flush()
         ctx.shutdown(reason=reason)
 
@@ -326,6 +375,7 @@ async def entrypoint(ctx: JobContext) -> None:
             return
 
         async def _end() -> None:
+            outcome["value"] = "customer_disconnected"
             with contextlib.suppress(InternalApiError):
                 await api.end_call(call_id, "customer_disconnected")
             await recorder.flush()
@@ -352,13 +402,14 @@ async def entrypoint(ctx: JobContext) -> None:
             logger.error("Call %s: control loop failed; leaving the call", call_id, exc_info=task.exception())
             spawn(abort("agent_control_failed"), "abort-on-control-failure")
             return
-        outcome = task.result()
-        if outcome == "handed_off":
+        result = task.result()
+        if result == "handed_off":
+            outcome["value"] = "handed_off"
             ctx.shutdown(reason="handed_off")  # the agent leaves; caller and receptionist stay in the room
-        elif outcome in ("superseded", "lost"):
+        elif result in ("superseded", "lost"):
             # Another session owns the call, or its routing record is gone: this AI must not keep talking.
-            logger.warning("Call %s: control loop ended with %s; leaving the room", call_id, outcome)
-            spawn(call_ended(outcome), f"shutdown-on-{outcome}")
+            logger.warning("Call %s: control loop ended with %s; leaving the room", call_id, result)
+            spawn(call_ended(result), f"shutdown-on-{result}")
 
     control_task.add_done_callback(on_control_done)
     try:
@@ -378,12 +429,16 @@ async def entrypoint(ctx: JobContext) -> None:
         # Listen only to the caller, never to a receptionist who joins later; the room must outlive this session.
         room_options=room_io.RoomOptions(participant_identity=customer, delete_room_on_close=False),
     )
+    startup_s = time.perf_counter() - started
+    tm.voice_startup.record(startup_s)
+    call_span.set_attribute("voice.startup_s", startup_s)
     session.say(greeting(context["business"]["name"]))
 
 
 def build_server(settings: Settings | None = None) -> AgentServer:
     settings = settings or get_settings()
     settings.assert_production_ready(VOICE_NEEDS)
+    setup_telemetry(settings)  # the main process: worker registration logs and lk.agents.* worker metrics
     server = AgentServer(
         ws_url=settings.livekit_url,
         api_key=settings.secret("livekit_api_key"),
