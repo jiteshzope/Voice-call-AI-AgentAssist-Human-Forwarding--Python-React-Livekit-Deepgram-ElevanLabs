@@ -31,6 +31,27 @@ services:
       timeout: 3s
       retries: 20
 
+  # Local observability: OpenTelemetry Collector + Loki + Tempo + Prometheus + Grafana in one container.
+  # Python processes send OTLP to http://127.0.0.1:4318 (devstack sets OTEL_EXPORTER_OTLP_ENDPOINT when this
+  # answers); Grafana is at http://127.0.0.1:3000 (admin / admin). Dashboards come from infra/grafana.
+  observability:
+    image: grafana/otel-lgtm:0.41.2
+    ports:
+      - "127.0.0.1:3000:3000"   # Grafana
+      - "127.0.0.1:4317:4317"   # OTLP gRPC
+      - "127.0.0.1:4318:4318"   # OTLP HTTP
+    environment:
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /otel-lgtm/grafana/conf/provisioning/dashboards/voiceai/calls-and-handoff.json
+    volumes:
+      - lgtmdata:/data
+      - ./infra/grafana/provisioning/dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/voiceai.yaml:ro
+      - ./infra/grafana/dashboards:/otel-lgtm/grafana/conf/provisioning/dashboards/voiceai:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
   # Round-robin load balancer over two FastAPI processes running on the host (ports 8000 and 8001).
   # Used to prove that WebSocket routing works across processes.
   nginx:
@@ -46,3 +67,4 @@ services:
 volumes:
   pgdata:
   redisdata:
+  lgtmdata:

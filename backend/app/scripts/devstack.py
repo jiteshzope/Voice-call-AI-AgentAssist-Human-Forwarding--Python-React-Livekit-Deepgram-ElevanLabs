@@ -34,6 +34,26 @@ E2E_ENV = {
 }
 
 
+LOCAL_OTLP_ENDPOINT = "http://127.0.0.1:4318"  # the grafana/otel-lgtm container (docker compose up -d observability)
+
+
+def telemetry_env(env: dict[str, str]) -> str:
+    """Point the processes at the local collector when it answers; say so either way. An explicit
+    OTEL_EXPORTER_OTLP_ENDPOINT in the environment is left alone."""
+    import socket
+
+    if env.get("OTEL_EXPORTER_OTLP_ENDPOINT"):
+        return f"telemetry -> {env['OTEL_EXPORTER_OTLP_ENDPOINT']} (from the environment)"
+    try:
+        with socket.create_connection(("127.0.0.1", 4318), timeout=0.5):
+            pass
+    except OSError:
+        return "telemetry off: nothing listens on 127.0.0.1:4318 (start it with `docker compose up -d observability`)"
+    env["OTEL_EXPORTER_OTLP_ENDPOINT"] = LOCAL_OTLP_ENDPOINT
+    env.setdefault("DEPLOYMENT_ENVIRONMENT", "local")
+    return f"telemetry -> {LOCAL_OTLP_ENDPOINT} (Grafana at http://127.0.0.1:3000)"
+
+
 def _has_module(name: str) -> bool:
     try:
         return importlib.util.find_spec(name) is not None
@@ -111,6 +131,7 @@ def main() -> None:
         if args.live:
             env.update({"LLM_PROVIDER": "openai", "EMBEDDING_PROVIDER": "openai", "VOICE_LLM_PROVIDER": "openai"})
         reset_database(env)
+    print(f"[devstack] {telemetry_env(env)}", flush=True)
 
     children: list[subprocess.Popen] = []
     for name, cmd in build_processes(args):
