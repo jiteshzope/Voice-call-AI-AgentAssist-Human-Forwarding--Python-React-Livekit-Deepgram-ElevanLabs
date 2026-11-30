@@ -76,6 +76,44 @@ def _drain_pending(engine) -> None:
         )
 
 
+async def test_telemetry_follows_a_document_through_outbox_and_ingestion(client, engine, telemetry) -> None:
+    """AC-T4: upload, dispatch and ingestion share one trace; waits and stages are measured."""
+    recorder = Recorder()
+    doc = await _upload(client, "faq.md", MARKDOWN_FAQ)
+    [upload_span] = telemetry.finished_spans("document.upload", document_id=doc["id"])
+    assert upload_span.attributes["document.kind"] == "md" and upload_span.attributes["document.size_bytes"] > 0
+    assert upload_span.parent is not None  # under the FastAPI server span of the upload request
+    with Session(engine) as session:
+        [event] = session.scalars(sa.select(OutboxEvent).where(OutboxEvent.aggregate_id == uuid.UUID(upload_span.attributes["version_id"]))).all()
+        assert event.payload["trace"]["traceparent"].split("-")[1] == f"{upload_span.context.trace_id:032x}"
+
+    enqueued: list[str] = []
+    version_id = upload_span.attributes["version_id"]
+    stage_counts_before = telemetry.histogram_count("voiceai.ingestion.stage_duration", stage="embed")
+    assert dispatch_once(engine, enqueued.append, recorder) >= 1  # earlier tests may have left pending rows too
+    assert version_id in enqueued
+    enqueued = [version_id]
+    [dispatch_span] = telemetry.finished_spans("outbox.dispatch", version_id=version_id)
+    assert dispatch_span.context.trace_id == upload_span.context.trace_id  # one trace across the processes
+    assert dispatch_span.parent.span_id == upload_span.context.span_id
+    assert dispatch_span.attributes["outbox.wait_s"] >= 0 and dispatch_span.attributes["outbox.event_type"] == "document.ingest"
+    assert telemetry.histogram_count("voiceai.outbox.wait", event_type="document.ingest") >= 1
+    assert telemetry.counter("voiceai.outbox.dispatched", event_type="document.ingest", result="ok") >= 1
+
+    assert run_ingestion(enqueued[0], _deps(engine, recorder)) == "ready"
+    [run_span] = telemetry.finished_spans("ingestion.run", version_id=enqueued[0])
+    assert run_span.attributes["ingestion.result"] == "ready" and run_span.attributes["document.chunks"] > 0
+    stages = {s.name for s in telemetry.finished_spans() if s.parent is not None and s.parent.span_id == run_span.context.span_id}
+    assert {"ingestion.download", "ingestion.extract", "ingestion.chunk", "ingestion.embed", "ingestion.store"} <= stages
+    assert telemetry.histogram_count("voiceai.ingestion.stage_duration", stage="embed") == stage_counts_before + 1
+    assert telemetry.counter("voiceai.ingestion.jobs", result="ready") >= 1
+    assert telemetry.histogram_count("voiceai.ingestion.chunks") >= 1
+    # No document content in any exported attribute.
+    for span in telemetry.finished_spans():
+        for key, value in span.attributes.items():
+            assert "Warranty" not in str(value), (span.name, key)
+
+
 async def test_upload_dispatch_ingest_ready(client, engine) -> None:
     _drain_pending(engine)
     doc = await _upload(client, "faq.md", MARKDOWN_FAQ.encode())

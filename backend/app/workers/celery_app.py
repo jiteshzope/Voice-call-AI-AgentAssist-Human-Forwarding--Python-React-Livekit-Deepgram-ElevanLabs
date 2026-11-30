@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from celery import Celery
+from celery.signals import worker_init, worker_process_init
 
 from app.config import get_settings
 
@@ -43,6 +44,28 @@ celery_app.conf.update(
     broker_connection_max_retries=None,  # keep reconnecting forever instead of exiting the worker
     task_time_limit=TASK_TIME_LIMIT_S,
     task_soft_time_limit=1500,
+    # Keep our root handlers (console with trace ids, OTLP export) instead of Celery's own root logger setup.
+    worker_hijack_root_logger=False,
 )
 
 app = celery_app  # `celery -A app.workers.celery_app` looks for `app` or `celery`
+
+
+@worker_init.connect(weak=False)
+def _console_logging_in_parent(**_kwargs) -> None:
+    """The prefork parent only supervises; it gets console logging, not an SDK (its pid would otherwise be shared
+    with the children's telemetry identity)."""
+    from app.telemetry.setup import install_console_logging
+
+    install_console_logging()
+
+
+@worker_process_init.connect(weak=False)
+def _telemetry_in_worker_process(**_kwargs) -> None:
+    """One OpenTelemetry SDK per task process (prefork child, or the main process with --pool=solo): the batch
+    exporters run background threads, which must be created in the process that uses them."""
+    from app.telemetry import configure, instrument
+
+    configure("ingestion", settings)
+    instrument.instrument_process()
+    instrument.instrument_celery()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -12,6 +13,7 @@ from typing import Any
 
 import sqlalchemy as sa
 from botocore.exceptions import BotoCoreError, ClientError
+from opentelemetry import trace
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
@@ -24,9 +26,12 @@ from app.rag.extract import ExtractionError, extract
 from app.realtime.channels import publish_business_event_sync
 from app.redis_client import make_sync_redis
 from app.services.storage import S3Storage
+from app.telemetry import metrics as tm
+from app.telemetry.metrics import timed
 from app.workers.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
+tracer = trace.get_tracer("voiceai.ingestion")
 
 
 class TransientIngestionError(Exception):
@@ -109,7 +114,34 @@ def _set_status(deps: IngestionDeps, version_id: uuid.UUID, status: DocumentStat
 
 def run_ingestion(version_id: str, deps: IngestionDeps | None = None) -> str:
     """Process one document version. Raises TransientIngestionError when a retry may succeed."""
-    deps = deps or default_deps()
+    with tracer.start_as_current_span("ingestion.run", attributes={"version_id": version_id}) as span:
+        result = _run_ingestion(version_id, deps or default_deps(), span)
+        span.set_attribute("ingestion.result", result)
+        tm.ingestion_jobs.add(1, {"result": result.replace("-", "_")})
+        return result
+
+
+def _stage(name: str):
+    """A child span plus the `ingestion.stage_duration{stage=…}` sample for one pipeline stage."""
+    return _Stage(name)
+
+
+class _Stage:
+    def __init__(self, name: str):
+        self._span = tracer.start_as_current_span(f"ingestion.{name}")
+        self._timer = timed(tm.ingestion_stage_duration, stage=name)
+
+    def __enter__(self):
+        span = self._span.__enter__()
+        self._timer.__enter__()
+        return span
+
+    def __exit__(self, *exc):
+        self._timer.__exit__(*exc)
+        return self._span.__exit__(*exc)
+
+
+def _run_ingestion(version_id: str, deps: IngestionDeps, span: trace.Span) -> str:
     vid = uuid.UUID(version_id)
 
     with Session(deps.engine) as session:
@@ -122,33 +154,46 @@ def run_ingestion(version_id: str, deps: IngestionDeps | None = None) -> str:
         document = session.get(Document, version.document_id)
         business_id, document_id = document.business_id, document.id
         s3_key, content_type, title = version.s3_key, document.content_type, document.filename
+    span.set_attributes(
+        {"document_id": str(document_id), "business_id": str(business_id), "document.content_type": content_type}
+    )
 
     _set_status(deps, vid, DocumentStatus.processing)
 
-    try:
-        data = deps.storage.get_object_bytes(s3_key)
-    except ClientError as exc:
-        code = exc.response.get("Error", {}).get("Code", "")
-        if code in ("NoSuchKey", "404", "AccessDenied"):
-            raise PermanentIngestionError(f"Stored file is unavailable ({code})") from exc
-        raise TransientIngestionError(f"S3 error: {code}") from exc
-    except BotoCoreError as exc:
-        raise TransientIngestionError(f"S3 connection error: {exc}") from exc
+    with _stage("download") as stage:
+        try:
+            data = deps.storage.get_object_bytes(s3_key)
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code", "")
+            if code in ("NoSuchKey", "404", "AccessDenied"):
+                raise PermanentIngestionError(f"Stored file is unavailable ({code})") from exc
+            raise TransientIngestionError(f"S3 error: {code}") from exc
+        except BotoCoreError as exc:
+            raise TransientIngestionError(f"S3 connection error: {exc}") from exc
+        stage.set_attribute("document.size_bytes", len(data))
 
-    try:
-        sections = extract(content_type, data)
-    except ExtractionError as exc:
-        raise PermanentIngestionError(str(exc)) from exc
-    chunks = chunk_sections(title, sections)
+    with _stage("extract") as stage:
+        try:
+            sections = extract(content_type, data)
+        except ExtractionError as exc:
+            raise PermanentIngestionError(str(exc)) from exc
+        stage.set_attribute("document.sections", len(sections))
+    with _stage("chunk") as stage:
+        chunks = chunk_sections(title, sections)
+        stage.set_attribute("document.chunks", len(chunks))
     if not chunks:
         raise PermanentIngestionError("No extractable text")
+    span.set_attribute("document.chunks", len(chunks))
+    tm.ingestion_chunks.record(len(chunks))
 
-    try:
-        vectors = deps.embedder.embed_texts([c.content for c in chunks])
-    except TransientEmbeddingError as exc:
-        raise TransientIngestionError(f"Embedding service unavailable: {exc}") from exc
+    with _stage("embed") as stage:
+        stage.set_attribute("embedding.model", deps.embedder.model_name)
+        try:
+            vectors = deps.embedder.embed_texts([c.content for c in chunks])
+        except TransientEmbeddingError as exc:
+            raise TransientIngestionError(f"Embedding service unavailable: {exc}") from exc
 
-    with Session(deps.engine) as session, session.begin():
+    with _stage("store"), Session(deps.engine) as session, session.begin():
         version = session.get(DocumentVersion, vid, with_for_update=True)
         if version is None:
             logger.info("Document version %s was deleted while it was being processed", version_id)
@@ -192,25 +237,38 @@ MAX_RETRIES = 3
 
 
 @celery_app.task(bind=True, name="ingestion.ingest_document_version", max_retries=MAX_RETRIES)
-def ingest_document_version(self, version_id: str) -> str:
+def ingest_document_version(self, version_id: str, enqueued_at: float | None = None) -> str:
+    # The Celery instrumentation's task span is current here (a child of the dispatcher's outbox.dispatch span).
+    span = trace.get_current_span()
+    span.set_attributes({"version_id": version_id, "celery.retries": self.request.retries})
+    if enqueued_at is not None and self.request.retries == 0:
+        queue_wait = max(0.0, time.time() - enqueued_at)
+        span.set_attribute("ingestion.queue_wait_s", queue_wait)
+        tm.ingestion_queue_wait.record(queue_wait)
+
     redelivered = bool((self.request.delivery_info or {}).get("redelivered"))
     if redelivery_exhausted(default_deps(), version_id, redelivered):
         logger.error("Ingestion of %s crashed repeatedly; giving up", version_id)
         fail_version(version_id, "Processing crashed repeatedly; the file may be too large or corrupt")
+        tm.ingestion_jobs.add(1, {"result": "crashed"})
         return "failed"
     try:
         return run_ingestion(version_id)
     except PermanentIngestionError as exc:
         fail_version(version_id, str(exc))
+        tm.ingestion_jobs.add(1, {"result": "failed"})
         return "failed"
     except TransientIngestionError as exc:
         if self.request.retries >= self.max_retries:
             fail_version(version_id, f"Gave up after {self.max_retries} retries: {exc}")
+            tm.ingestion_jobs.add(1, {"result": "failed"})
             return "failed"
         countdown = min(60, 2 ** (self.request.retries + 1))
         logger.warning("Transient ingestion error for %s, retrying in %ss: %s", version_id, countdown, exc)
+        tm.ingestion_jobs.add(1, {"result": "retry"})
         raise self.retry(exc=exc, countdown=countdown) from exc
     except Exception as exc:  # unexpected bug: record it instead of leaving the version stuck in "processing"
         logger.exception("Unexpected ingestion failure for %s", version_id)
         fail_version(version_id, f"Unexpected error: {exc}")
+        tm.ingestion_jobs.add(1, {"result": "failed"})
         return "failed"

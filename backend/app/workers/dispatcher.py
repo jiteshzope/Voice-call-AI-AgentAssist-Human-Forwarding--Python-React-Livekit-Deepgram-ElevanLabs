@@ -14,6 +14,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 import sqlalchemy as sa
+from opentelemetry import trace
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -22,8 +23,13 @@ from app.models.knowledge import Document, DocumentStatus, DocumentVersion, Outb
 from app.realtime.channels import publish_business_event_sync
 from app.redis_client import make_sync_redis
 from app.services.documents import INGEST_EVENT, PURGE_EVENT
+from app.telemetry import configure as configure_telemetry
+from app.telemetry import instrument as otel
+from app.telemetry import metrics as tm
+from app.telemetry.context import extract_context
 
 logger = logging.getLogger("voiceai.dispatcher")
+tracer = trace.get_tracer("voiceai.dispatcher")
 
 MAX_ATTEMPTS = 10
 BATCH_SIZE = 20
@@ -37,7 +43,8 @@ def celery_enqueue(version_id: str) -> None:
     from app.workers.celery_app import INGESTION_QUEUE
     from app.workers.ingestion import ingest_document_version
 
-    ingest_document_version.apply_async(args=[version_id], queue=INGESTION_QUEUE)
+    # enqueued_at lets the worker measure how long the task waited in Redis (queue lag).
+    ingest_document_version.apply_async(args=[version_id], kwargs={"enqueued_at": time.time()}, queue=INGESTION_QUEUE)
 
 
 def s3_purge(keys: list[str]) -> None:
@@ -100,28 +107,64 @@ def dispatch_once(
             .with_for_update(skip_locked=True)
         ).all()
         for event in events:
-            now = datetime.now(UTC)
-            if event.event_type not in HANDLERS:
-                event.status = OutboxStatus.failed
-                event.last_error = f"Unknown event type {event.event_type}"
-                continue
-            try:
-                if event.event_type == INGEST_EVENT:
-                    _dispatch_ingest(session, event, enqueue, publish)
-                else:
-                    purge(list(event.payload.get("s3_keys", [])))
-                event.status = OutboxStatus.dispatched
-                event.dispatched_at = now
-                dispatched += 1
-            except Exception as exc:  # broker or S3 unavailable: keep the row and back off
-                event.attempts += 1
-                event.last_error = str(exc)[:1000]
-                if event.attempts >= MAX_ATTEMPTS:
-                    event.status = OutboxStatus.failed
-                else:
-                    event.available_at = now + timedelta(seconds=backoff_seconds(event.attempts))
-                logger.warning("Dispatch of outbox %s failed (attempt %d): %s", event.id, event.attempts, exc)
+            # The span continues the trace of the API request that wrote the row (payload["trace"]), so the
+            # upload, this dispatch, the Celery publish and the ingestion task form one trace; its start time
+            # minus the row's creation is the outbox wait.
+            with tracer.start_as_current_span(
+                "outbox.dispatch",
+                context=extract_context(event.payload),
+                kind=trace.SpanKind.CONSUMER,
+                attributes={
+                    "outbox.id": str(event.id),
+                    "outbox.event_type": event.event_type,
+                    "outbox.attempt": event.attempts + 1,
+                    "aggregate_id": str(event.aggregate_id),
+                },
+            ) as span:
+                dispatched += int(_dispatch_event(session, event, enqueue, publish, purge, span))
     return dispatched
+
+
+def _dispatch_event(
+    session: Session, event: OutboxEvent, enqueue: Enqueue, publish: Publish, purge: Purge, span: trace.Span
+) -> bool:
+    now = datetime.now(UTC)
+    labels = {"event_type": event.event_type}
+    if event.event_type not in HANDLERS:
+        event.status = OutboxStatus.failed
+        event.last_error = f"Unknown event type {event.event_type}"
+        span.set_status(trace.StatusCode.ERROR, event.last_error)
+        tm.outbox_dispatched.add(1, {**labels, "result": "failed"})
+        return False
+    try:
+        if event.event_type == INGEST_EVENT:
+            span.set_attribute("version_id", event.payload.get("version_id", ""))
+            span.set_attribute("document_id", event.payload.get("document_id", ""))
+            _dispatch_ingest(session, event, enqueue, publish)
+        else:
+            span.set_attribute("document_id", event.payload.get("document_id", ""))
+            purge(list(event.payload.get("s3_keys", [])))
+        event.status = OutboxStatus.dispatched
+        event.dispatched_at = now
+        wait_s = max(0.0, (now - event.created_at).total_seconds()) if event.created_at else 0.0
+        span.set_attribute("outbox.wait_s", wait_s)
+        tm.outbox_wait.record(wait_s, labels)
+        tm.outbox_dispatched.add(1, {**labels, "result": "ok"})
+        return True
+    except Exception as exc:  # broker or S3 unavailable: keep the row and back off
+        event.attempts += 1
+        event.last_error = str(exc)[:1000]
+        if event.attempts >= MAX_ATTEMPTS:
+            event.status = OutboxStatus.failed
+            result = "failed"
+        else:
+            event.available_at = now + timedelta(seconds=backoff_seconds(event.attempts))
+            result = "retry"
+        span.record_exception(exc)
+        span.set_status(trace.StatusCode.ERROR, f"dispatch {result}")
+        tm.outbox_dispatched.add(1, {**labels, "result": result})
+        logger.warning("Dispatch of outbox %s failed (attempt %d): %s", event.id, event.attempts, exc)
+        return False
 
 
 HOUSEKEEPING_INTERVAL_S = 60
@@ -178,8 +221,38 @@ def fail_stuck_processing(engine: sa.Engine, publish: Publish, max_age_s: int = 
             )
     for business_id, payload in events:
         publish(business_id, payload)
+        tm.ingestion_jobs.add(1, {"result": "stuck"})
         logger.warning("Document version %s was stuck in processing; marked failed", payload["version_id"])
     return len(events)
+
+
+def outbox_gauge_readers(engine: sa.Engine):
+    """Callbacks for the pending-rows gauges; each runs one tiny query on the metric export thread."""
+
+    def pending_count() -> int | None:
+        try:
+            with engine.connect() as conn:
+                return int(
+                    conn.execute(
+                        sa.select(sa.func.count())
+                        .select_from(OutboxEvent)
+                        .where(OutboxEvent.status == OutboxStatus.pending)
+                    ).scalar_one()
+                )
+        except Exception:
+            return None
+
+    def oldest_pending_age_s() -> float | None:
+        try:
+            with engine.connect() as conn:
+                oldest = conn.execute(
+                    sa.select(sa.func.min(OutboxEvent.created_at)).where(OutboxEvent.status == OutboxStatus.pending)
+                ).scalar_one()
+        except Exception:
+            return None
+        return 0.0 if oldest is None else max(0.0, (datetime.now(UTC) - oldest).total_seconds())
+
+    return pending_count, oldest_pending_age_s
 
 
 def housekeeping(engine: sa.Engine, publish: Publish) -> None:
@@ -196,9 +269,13 @@ def housekeeping(engine: sa.Engine, publish: Publish) -> None:
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     settings = get_settings()  # needs only DATABASE_URL and REDIS_URL: no secrets to check
+    configure_telemetry("dispatcher", settings)  # also installs the console log handler
+    otel.instrument_process()
+    otel.instrument_celery()  # publisher side: the task message carries this trace's context
     engine = create_sync_engine_for(settings)
+    otel.instrument_engine(engine)
+    tm.register_outbox_gauges(*outbox_gauge_readers(engine))
     redis_client = make_sync_redis(settings.redis_url)
 
     def publish(business_id: str, payload: dict) -> None:
