@@ -6,9 +6,11 @@ Times are entered and displayed in the business's timezone and stored as timesta
 from __future__ import annotations
 
 import uuid
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+from opentelemetry import trace
 from pydantic import BaseModel
 from sqlalchemy import and_, func, select
 from sqlalchemy.exc import IntegrityError
@@ -18,6 +20,9 @@ from app.errors import EXCLUSION_VIOLATION, UNIQUE_VIOLATION, Conflict, Invalid,
 from app.models.identity import Business, User
 from app.models.scheduling import AppointmentSlot, BookedBy, Booking, BookingStatus
 from app.realtime.channels import publish_business_event
+from app.telemetry import metrics as tm
+
+tracer = trace.get_tracer("voiceai.booking")
 
 MIN_SLOT_MINUTES = 5
 MAX_SLOT_MINUTES = 480
@@ -207,6 +212,54 @@ async def book_slot(
     booked_by_user_id: uuid.UUID | None = None,
     call_id: uuid.UUID | None = None,
 ) -> SlotView:
+    """Span and outcome counter around the booking; customer details never become attributes."""
+    attributes = {
+        "business_id": str(business.id), "slot_id": str(slot_id), "booking.by": booked_by_type.value,
+        **({"call_id": str(call_id)} if call_id else {}),
+    }
+    with _recorded("book", booked_by_type.value, attributes):
+        return await _book_slot(
+            session, business, slot_id, customer,
+            booked_by_type=booked_by_type, booked_by_user_id=booked_by_user_id, call_id=call_id,
+        )
+
+
+@contextmanager
+def _recorded(action: str, by: str, attributes: dict[str, str]):
+    """Span `booking.<action>` and `bookings{outcome}`: ok | conflict (taken, past) | not_found | error. A slot that
+    somebody else was faster to book is a business outcome; only unexpected exceptions mark the span as failed."""
+    with tracer.start_as_current_span(
+        f"booking.{action}", attributes=attributes, record_exception=False, set_status_on_exception=False
+    ) as span:
+        outcome = "ok"
+        try:
+            yield
+        except Conflict:
+            outcome = "conflict"
+            raise
+        except NotFound:
+            outcome = "not_found"
+            raise
+        except Exception as exc:
+            outcome = "error"
+            span.record_exception(exc)
+            span.set_status(trace.StatusCode.ERROR, f"booking {action} failed")
+            raise
+        finally:
+            span.set_attribute("booking.outcome", outcome)
+            tm.bookings.add(1, {"action": action, "by": by, "outcome": outcome})
+
+
+async def _book_slot(
+    session: AsyncSession,
+    business: Business,
+    slot_id: uuid.UUID,
+    customer: CustomerDetails,
+    *,
+    booked_by_type: BookedBy,
+    booked_by_user_id: uuid.UUID | None,
+    call_id: uuid.UUID | None,
+) -> SlotView:
     # Row lock serialises concurrent attempts; the partial unique index is the final guard.
     slot = await _get_slot(session, business.id, slot_id, lock=True)
     if slot.start_at <= utcnow():
@@ -244,11 +297,14 @@ async def book_slot(
 async def cancel_booking(
     session: AsyncSession, business_id: uuid.UUID, slot_id: uuid.UUID, cancelled_by: uuid.UUID | None
 ) -> None:
-    slot = await _get_slot(session, business_id, slot_id, lock=True)
-    booking = await _active_booking(session, slot.id)
-    if booking is None:
-        raise NotFound("This slot has no booking")
-    booking.status = BookingStatus.cancelled
-    booking.cancelled_at = utcnow()
-    booking.cancelled_by_user_id = cancelled_by
-    await session.commit()
+    with _recorded(
+        "cancel", BookedBy.receptionist.value, {"business_id": str(business_id), "slot_id": str(slot_id)}
+    ):
+        slot = await _get_slot(session, business_id, slot_id, lock=True)
+        booking = await _active_booking(session, slot.id)
+        if booking is None:
+            raise NotFound("This slot has no booking")
+        booking.status = BookingStatus.cancelled
+        booking.cancelled_at = utcnow()
+        booking.cancelled_by_user_id = cancelled_by
+        await session.commit()

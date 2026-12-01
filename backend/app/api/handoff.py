@@ -16,6 +16,7 @@ from app.realtime.channels import busy_key, call_key
 from app.services import calls as call_service
 from app.services import livekit_service
 from app.services.handoff import HandoffService
+from app.telemetry import metrics as tm
 
 router = APIRouter(prefix="/api", tags=["handoff"])
 
@@ -111,6 +112,8 @@ async def receptionist_ready(call_id: uuid.UUID, body: HandoffBody, request: Req
     if live.get("receptionist_in_room") != identity:
         identities = await request.app.state.room_service.participant_identities(live["room_name"])
         if identity not in identities:
+            # The dashboard says "ready" but LiveKit does not see the receptionist: browser, microphone or network.
+            tm.handoff_rejected.add(1, {"transition": "receptionist_not_in_room"})
             raise HTTPException(status.HTTP_409_CONFLICT, detail="Receptionist is not connected to the call yet")
     result = await _service(request).receptionist_ready(str(call_id), body.handoff_id, str(user.id))
     if result == 0:

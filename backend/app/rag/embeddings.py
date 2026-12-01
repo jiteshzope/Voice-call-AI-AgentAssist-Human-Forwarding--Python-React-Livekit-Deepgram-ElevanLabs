@@ -9,6 +9,7 @@ import unicodedata
 from typing import Protocol
 
 from app.config import Settings
+from app.telemetry.usage import record_error, record_usage
 
 BATCH_SIZE = 96
 
@@ -96,7 +97,9 @@ class OpenAIEmbedder:
             try:
                 resp = self._sync().embeddings.create(model=self.model_name, input=texts[i : i + BATCH_SIZE])
             except Exception as exc:
+                record_error("embed_documents", exc)
                 raise self._translate(exc) from exc
+            record_usage("embed_documents", resp.usage)
             out.extend(d.embedding for d in sorted(resp.data, key=lambda d: d.index))
         return out
 
@@ -106,7 +109,9 @@ class OpenAIEmbedder:
             try:
                 resp = await self._async().embeddings.create(model=self.model_name, input=texts[i : i + BATCH_SIZE])
             except Exception as exc:
+                record_error("embed_query", exc)
                 raise self._translate(exc) from exc
+            record_usage("embed_query", resp.usage)
             out.extend(d.embedding for d in sorted(resp.data, key=lambda d: d.index))
         return out
 

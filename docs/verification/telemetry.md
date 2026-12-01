@@ -1,5 +1,9 @@
 # Verification: telemetry (docs/plan/telemetry.md)
 
+> **Correction (2026-12-01):** T3, T4 and T9 below were passed wrongly. Transcripts were exported as log records, the
+> ingestion worker had no SQL spans, and panels reported 0 for events that happened. Found and fixed in
+> [telemetry-audit.md](telemetry-audit.md).
+
 Run on 2026-11-30 against the local stack: `docker compose up -d postgres redis observability`
 (`grafana/otel-lgtm:0.41.2`), `python -m app.scripts.devstack --e2e` (two API processes, dispatcher, Celery
 `--pool=solo`), plus `python -m app.workers.voice_agent start` with the e2e environment and a real LiveKit room for

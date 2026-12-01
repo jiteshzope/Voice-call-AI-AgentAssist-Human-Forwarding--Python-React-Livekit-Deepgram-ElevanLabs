@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 import uuid
 from dataclasses import dataclass, field
 
@@ -20,6 +21,7 @@ from app.llm.provider import LLM, LLMError, is_mock, word_overlap
 from app.models.chunks import DocumentChunk
 from app.models.knowledge import Document, DocumentStatus, DocumentVersion
 from app.rag.embeddings import Embedder
+from app.telemetry import metrics as tm
 
 logger = logging.getLogger(__name__)
 # Spans carry counts and timings only: the query text and the passages are the caller's data and stay out.
@@ -178,9 +180,12 @@ async def _rerank(llm: LLM, query: str, candidates: list[_Candidate]) -> list[_C
         return sorted(candidates, key=lambda c: (word_overlap(query, c.content), c.score), reverse=True)
     numbered = "\n\n".join(f"[{i}] {c.content[:1200]}" for i, c in enumerate(candidates))
     try:
-        data = await llm.complete_json(RERANK_SYSTEM, f"Question: {query}\n\nPassages:\n{numbered}")
+        data = await llm.complete_json(
+            RERANK_SYSTEM, f"Question: {query}\n\nPassages:\n{numbered}", operation="rerank"
+        )
         scores = {int(s["id"]): float(s["score"]) for s in data.get("scores", [])}
     except (LLMError, KeyError, TypeError, ValueError) as exc:
+        tm.rag_llm_failures.add(1, {"operation": "rerank"})
         logger.warning("Rerank failed, keeping fused order: %s", exc)
         return candidates
     return sorted(candidates, key=lambda c: (scores.get(candidates.index(c), 0.0), c.score), reverse=True)
@@ -206,8 +211,11 @@ async def _answer(llm: LLM, query: str, passages: list[Passage]) -> str:
         return f"{sentence.strip()} [{best + 1}]"
     numbered = "\n\n".join(f"[{i + 1}] {p.content}" for i, p in enumerate(passages))
     try:
-        return await llm.complete_text(ANSWER_SYSTEM, f"Question: {query}\n\nPassages:\n{numbered}", 300)
+        return await llm.complete_text(
+            ANSWER_SYSTEM, f"Question: {query}\n\nPassages:\n{numbered}", 300, operation="answer"
+        )
     except LLMError as exc:
+        tm.rag_llm_failures.add(1, {"operation": "answer"})
         logger.warning("Answer generation failed: %s", exc)
         return NOT_FOUND_ANSWER
 
@@ -222,14 +230,29 @@ async def search(
     top_k: int = 5,
     rerank: bool = False,
     answer: bool = False,
+    caller: str = "unknown",
 ) -> SearchResult:
+    """`caller` labels the metrics: voice (the caller is waiting on the phone), receptionist or business."""
+    start = time.perf_counter()
+    outcome = "error"
     with tracer.start_as_current_span(
         "rag.search",
-        attributes={"business_id": str(business_id), "rag.top_k": top_k, "rag.rerank": rerank, "rag.answer": answer},
+        attributes={
+            "business_id": str(business_id),
+            "rag.caller": caller,
+            "rag.top_k": top_k,
+            "rag.rerank": rerank,
+            "rag.answer": answer,
+        },
     ) as span:
-        result = await _search(session, embedder, llm, business_id, query, top_k, rerank, answer)
-        span.set_attribute("rag.passages", len(result.passages))
-        return result
+        try:
+            result = await _search(session, embedder, llm, business_id, query, top_k, rerank, answer)
+            span.set_attribute("rag.passages", len(result.passages))
+            outcome = "hit" if result.passages else "empty"
+            return result
+        finally:
+            tm.rag_searches.add(1, {"caller": caller, "outcome": outcome})
+            tm.rag_search_duration.record(time.perf_counter() - start, {"caller": caller})
 
 
 async def _search(session, embedder, llm, business_id, query, top_k, rerank, answer) -> SearchResult:

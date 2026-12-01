@@ -12,6 +12,7 @@ from app.models.identity import Business, BusinessPhoneNumber, User
 from app.realtime.channels import call_key
 from app.security import constant_time_equals
 from app.services import calls as call_service
+from app.telemetry import metrics as tm
 from app.validation import normalize_phone, validate_phone
 
 router = APIRouter(tags=["calls"])
@@ -85,9 +86,11 @@ async def _bump(redis, key: str) -> int:
 async def _rate_limit(redis, request: Request, settings) -> None:
     ip = request.client.host if request.client else "unknown"
     if await _bump(redis, f"ratelimit:callstart:{ip}") > settings.call_start_limit_per_ip_per_minute:
+        tm.calls_start_failed.add(1, {"reason": "rate_limited_ip"})
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many calls started, wait a minute")
     # Each call costs real speech/LLM minutes and the per-IP key trusts proxy headers: cap the total as well.
     if await _bump(redis, "ratelimit:callstart:global") > settings.call_start_limit_global_per_minute:
+        tm.calls_start_failed.add(1, {"reason": "rate_limited_global"})
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detail="The lines are busy, please try again shortly")
 
 

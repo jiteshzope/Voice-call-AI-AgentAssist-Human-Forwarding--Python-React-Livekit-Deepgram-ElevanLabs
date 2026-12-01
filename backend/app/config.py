@@ -46,7 +46,9 @@ SUPPORTED_LANGUAGES: dict[str, str] = {
 
 
 def parse_secrets_file(path: Path) -> dict[str, str]:
-    """Parse `KEY= value` lines; blank lines and `#` comments are ignored, whitespace is trimmed."""
+    """Parse `KEY= value` lines; whitespace is trimmed. Anything whose left side is not a plain name is ignored: blank
+    lines, `#` comments, prose, and `export NAME=…`. (Those are shell snippets pasted from a provider's setup page:
+    prose taken as a key would end up in error messages, OTEL_* variables would send local telemetry to production.)"""
     values: dict[str, str] = {}
     if not path.is_file():
         return values
@@ -57,7 +59,7 @@ def parse_secrets_file(path: Path) -> dict[str, str]:
         key, _, value = line.partition("=")
         key = key.strip()
         value = value.strip().strip('"').strip("'")
-        if key:
+        if key.isidentifier():
             values[SECRET_KEY_ALIASES.get(key, key)] = value
     return values
 

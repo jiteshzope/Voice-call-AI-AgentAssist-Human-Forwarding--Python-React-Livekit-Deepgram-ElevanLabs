@@ -17,7 +17,34 @@
   "to": "now"
  },
  "templating": {
-  "list": []
+  "list": [
+   {
+    "name": "env",
+    "label": "Environment",
+    "type": "query",
+    "datasource": {
+     "type": "prometheus",
+     "uid": "prometheus"
+    },
+    "query": {
+     "query": "label_values(target_info{job=~\"voiceai/.*\"}, deployment_environment)",
+     "refId": "env"
+    },
+    "definition": "label_values(target_info{job=~\"voiceai/.*\"}, deployment_environment)",
+    "refresh": 2,
+    "sort": 1,
+    "multi": false,
+    "includeAll": true,
+    "allValue": ".*",
+    "current": {
+     "selected": true,
+     "text": "All",
+     "value": "$__all"
+    },
+    "options": [],
+    "hide": 0
+   }
+  ]
  },
  "annotations": {
   "list": []
@@ -61,11 +88,12 @@
     "type": "prometheus",
     "uid": "prometheus"
    },
+   "interval": "1m",
    "targets": [
     {
      "refId": "A",
-     "expr": "count by (service_name) (count by (service_name, service_instance_id) (target_info))",
-     "legendFormat": "{{service_name}}",
+     "expr": "count by (job) (count by (job, instance) (target_info{job=~\"voiceai/.*\", deployment_environment=~\"$env\"}))",
+     "legendFormat": "{{job}}",
      "datasource": {
       "type": "prometheus",
       "uid": "prometheus"
@@ -79,7 +107,8 @@
       "drawStyle": "line",
       "lineWidth": 1,
       "fillOpacity": 8,
-      "showPoints": "never",
+      "showPoints": "auto",
+      "pointSize": 6,
       "spanNulls": false,
       "stacking": {
        "mode": "none",
@@ -117,10 +146,11 @@
     "type": "prometheus",
     "uid": "prometheus"
    },
+   "interval": "1m",
    "targets": [
     {
      "refId": "A",
-     "expr": "sum by (role) (voiceai_ws_connections)",
+     "expr": "sum by (role) (voiceai_ws_connections{deployment_environment=~\"$env\"})",
      "legendFormat": "{{role}}",
      "datasource": {
       "type": "prometheus",
@@ -135,7 +165,8 @@
       "drawStyle": "line",
       "lineWidth": 1,
       "fillOpacity": 8,
-      "showPoints": "never",
+      "showPoints": "auto",
+      "pointSize": 6,
       "spanNulls": false,
       "stacking": {
        "mode": "none",
@@ -166,31 +197,19 @@
    "id": 3
   },
   {
-   "type": "row",
-   "title": "HTTP (api)",
-   "collapsed": false,
-   "id": 4,
-   "gridPos": {
-    "x": 0,
-    "y": 8,
-    "w": 24,
-    "h": 1
-   },
-   "panels": []
-  },
-  {
    "type": "timeseries",
-   "title": "Requests per second, by route",
-   "description": "Traffic shape. /api/health is excluded from instrumentation.",
+   "title": "Memory per process",
+   "description": "Resident memory. Railway stops a container at its limit: a steady climb is a leak, a saw-tooth that ends in a new process is the kill. One line per process; a voice job is one call.",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
    },
+   "interval": "1m",
    "targets": [
     {
      "refId": "A",
-     "expr": "sum by (http_route) (rate(http_server_request_duration_seconds_count{service_name=\"voiceai-api\"}[$__rate_interval]))",
-     "legendFormat": "{{http_route}}",
+     "expr": "max by (job, instance) (process_memory_usage_bytes{deployment_environment=~\"$env\"})",
+     "legendFormat": "{{job}} {{instance}}",
      "datasource": {
       "type": "prometheus",
       "uid": "prometheus"
@@ -199,12 +218,13 @@
    ],
    "fieldConfig": {
     "defaults": {
-     "unit": "reqps",
+     "unit": "bytes",
      "custom": {
       "drawStyle": "line",
       "lineWidth": 1,
       "fillOpacity": 8,
-      "showPoints": "never",
+      "showPoints": "auto",
+      "pointSize": 6,
       "spanNulls": false,
       "stacking": {
        "mode": "none",
@@ -228,25 +248,26 @@
    },
    "gridPos": {
     "x": 0,
-    "y": 9,
+    "y": 8,
     "w": 8,
     "h": 8
    },
-   "id": 5
+   "id": 4
   },
   {
    "type": "timeseries",
-   "title": "5xx responses per second, by route",
-   "description": "Server errors. The logs panel at the bottom shows the traceback with the same trace_id.",
+   "title": "CPU per service",
+   "description": "CPU seconds used per second, all processes of a service together (1 = one full core).",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
    },
+   "interval": "1m",
    "targets": [
     {
      "refId": "A",
-     "expr": "sum by (http_route) (rate(http_server_request_duration_seconds_count{service_name=\"voiceai-api\",http_response_status_code=~\"5..\"}[$__rate_interval]))",
-     "legendFormat": "{{http_route}}",
+     "expr": "sum by (job) (rate(process_cpu_time_seconds_total{deployment_environment=~\"$env\"}[$__rate_interval]))",
+     "legendFormat": "{{job}}",
      "datasource": {
       "type": "prometheus",
       "uid": "prometheus"
@@ -255,12 +276,13 @@
    ],
    "fieldConfig": {
     "defaults": {
-     "unit": "reqps",
+     "unit": "short",
      "custom": {
       "drawStyle": "line",
       "lineWidth": 1,
       "fillOpacity": 8,
-      "showPoints": "never",
+      "showPoints": "auto",
+      "pointSize": 6,
       "spanNulls": false,
       "stacking": {
        "mode": "none",
@@ -284,25 +306,26 @@
    },
    "gridPos": {
     "x": 8,
-    "y": 9,
+    "y": 8,
     "w": 8,
     "h": 8
    },
-   "id": 6
+   "id": 5
   },
   {
    "type": "timeseries",
-   "title": "p95 latency, by route",
-   "description": "Slow routes. /internal/* are called by the voice agent while the caller waits, so they matter most; knowledge/search includes the OpenAI embedding call.",
+   "title": "Event-loop lag (api, p95)",
+   "description": "How late a 1 s timer fires. Above 0.1 s something blocks the loop (CPU work or a synchronous call in an async handler) and every request, WebSocket and deadline of that process waits.",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
    },
+   "interval": "1m",
    "targets": [
     {
      "refId": "A",
-     "expr": "histogram_quantile(0.95, sum by (le, http_route) (rate(http_server_request_duration_seconds_bucket{service_name=\"voiceai-api\"}[$__rate_interval])))",
-     "legendFormat": "{{http_route}}",
+     "expr": "histogram_quantile(0.95, sum by (le, job) (((max_over_time(voiceai_event_loop_lag_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_event_loop_lag_seconds_bucket{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_event_loop_lag_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]))))",
+     "legendFormat": "{{job}}",
      "datasource": {
       "type": "prometheus",
       "uid": "prometheus"
@@ -316,7 +339,8 @@
       "drawStyle": "line",
       "lineWidth": 1,
       "fillOpacity": 8,
-      "showPoints": "never",
+      "showPoints": "auto",
+      "pointSize": 6,
       "spanNulls": false,
       "stacking": {
        "mode": "none",
@@ -340,11 +364,568 @@
    },
    "gridPos": {
     "x": 16,
-    "y": 9,
+    "y": 8,
+    "w": 8,
+    "h": 8
+   },
+   "id": 6
+  },
+  {
+   "type": "timeseries",
+   "title": "Background loops: time since the last success",
+   "description": "deadline_sweeper, realtime_subscriber and outbox_dispatcher should stay around a second, call_reaper and the housekeeping tasks around a minute. A climbing line = the loop hangs or only fails; handoffs, live updates or document processing have silently stopped.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "interval": "1m",
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "max by (job, task) (voiceai_background_last_success_age_seconds{deployment_environment=~\"$env\"})",
+     "legendFormat": "{{job}} {{task}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "stacking": {
+       "mode": "none",
+       "group": "A"
+      }
+     },
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 16,
     "w": 8,
     "h": 8
    },
    "id": 7
+  },
+  {
+   "type": "timeseries",
+   "title": "Background loops: failed iterations",
+   "description": "Each failure is logged with its traceback; the loops retry.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "interval": "1m",
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (job, task) (((max_over_time(voiceai_background_errors_total{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_background_errors_total{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_background_errors_total{deployment_environment=~\"$env\"}[$__interval])))",
+     "legendFormat": "{{job}} {{task}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "bars",
+      "lineWidth": 1,
+      "fillOpacity": 25,
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "stacking": {
+       "mode": "normal",
+       "group": "A"
+      }
+     },
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "gridPos": {
+    "x": 8,
+    "y": 16,
+    "w": 8,
+    "h": 8
+   },
+   "id": 8
+  },
+  {
+   "type": "timeseries",
+   "title": "Database connections in use, per process",
+   "description": "Checked-out pool connections. The api's limit is 15 per process (5 + 10 overflow); at the limit requests queue and then fail. A plateau without traffic is a connection leak.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "interval": "1m",
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "max by (job, instance) (db_client_connections_usage{state=\"used\", deployment_environment=~\"$env\"})",
+     "legendFormat": "{{job}} {{instance}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "stacking": {
+       "mode": "none",
+       "group": "A"
+      }
+     },
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "gridPos": {
+    "x": 16,
+    "y": 16,
+    "w": 8,
+    "h": 8
+   },
+   "id": 9
+  },
+  {
+   "type": "row",
+   "title": "Sign-in and realtime",
+   "collapsed": false,
+   "id": 10,
+   "gridPos": {
+    "x": 0,
+    "y": 24,
+    "w": 24,
+    "h": 1
+   },
+   "panels": []
+  },
+  {
+   "type": "timeseries",
+   "title": "Sign-in attempts, by result",
+   "description": "invalid spikes = somebody is guessing passwords; locked_out = the limit stopped them (or a user cannot get in).",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "interval": "1m",
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (role, result) (((max_over_time(voiceai_auth_logins_total{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_auth_logins_total{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_auth_logins_total{deployment_environment=~\"$env\"}[$__interval])))",
+     "legendFormat": "{{role}} {{result}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "bars",
+      "lineWidth": 1,
+      "fillOpacity": 25,
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "stacking": {
+       "mode": "normal",
+       "group": "A"
+      }
+     },
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 25,
+    "w": 8,
+    "h": 8
+   },
+   "id": 11
+  },
+  {
+   "type": "timeseries",
+   "title": "WebSockets refused and closed",
+   "description": "refused: missing_ticket / invalid_ticket (expired or reused). closed: client = normal, idle = no heartbeat for 60 s (sleeping laptop, lost network), protocol / error = look at the logs.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "interval": "1m",
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (reason) (((max_over_time(voiceai_ws_rejected_total{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_ws_rejected_total{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_ws_rejected_total{deployment_environment=~\"$env\"}[$__interval])))",
+     "legendFormat": "refused {{reason}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "sum by (role, reason) (((max_over_time(voiceai_ws_closed_total{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_ws_closed_total{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_ws_closed_total{deployment_environment=~\"$env\"}[$__interval])))",
+     "legendFormat": "closed {{role}} {{reason}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "bars",
+      "lineWidth": 1,
+      "fillOpacity": 25,
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "stacking": {
+       "mode": "normal",
+       "group": "A"
+      }
+     },
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "gridPos": {
+    "x": 8,
+    "y": 25,
+    "w": 8,
+    "h": 8
+   },
+   "id": 12
+  },
+  {
+   "type": "timeseries",
+   "title": "Realtime deliveries, by result",
+   "description": "delivered = an API process owning the socket received the event; offline = the user has no socket (normal for owners who are away); no_process = the process is gone, the event is lost.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "interval": "1m",
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (kind, result) (((max_over_time(voiceai_realtime_deliveries_total{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_realtime_deliveries_total{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_realtime_deliveries_total{deployment_environment=~\"$env\"}[$__interval])))",
+     "legendFormat": "{{kind}} {{result}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "bars",
+      "lineWidth": 1,
+      "fillOpacity": 25,
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "stacking": {
+       "mode": "normal",
+       "group": "A"
+      }
+     },
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "gridPos": {
+    "x": 16,
+    "y": 25,
+    "w": 8,
+    "h": 8
+   },
+   "id": 13
+  },
+  {
+   "type": "row",
+   "title": "HTTP (api)",
+   "collapsed": false,
+   "id": 14,
+   "gridPos": {
+    "x": 0,
+    "y": 33,
+    "w": 24,
+    "h": 1
+   },
+   "panels": []
+  },
+  {
+   "type": "timeseries",
+   "title": "Requests, by route",
+   "description": "Traffic shape (requests per interval). /api/health is excluded from instrumentation.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "interval": "1m",
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (http_route) (((max_over_time(http_server_request_duration_seconds_count{job=\"voiceai/voiceai-api\", deployment_environment=~\"$env\"}[$__interval]) - (http_server_request_duration_seconds_count{job=\"voiceai/voiceai-api\", deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(http_server_request_duration_seconds_count{job=\"voiceai/voiceai-api\", deployment_environment=~\"$env\"}[$__interval])))",
+     "legendFormat": "{{http_route}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "bars",
+      "lineWidth": 1,
+      "fillOpacity": 25,
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "stacking": {
+       "mode": "normal",
+       "group": "A"
+      }
+     },
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 34,
+    "w": 8,
+    "h": 8
+   },
+   "id": 15
+  },
+  {
+   "type": "timeseries",
+   "title": "5xx responses, by route",
+   "description": "Server errors. The logs panel at the bottom shows the traceback with the same trace_id.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "interval": "1m",
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (http_route) (((max_over_time(http_server_request_duration_seconds_count{job=\"voiceai/voiceai-api\", http_response_status_code=~\"5..\", deployment_environment=~\"$env\"}[$__interval]) - (http_server_request_duration_seconds_count{job=\"voiceai/voiceai-api\", http_response_status_code=~\"5..\", deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(http_server_request_duration_seconds_count{job=\"voiceai/voiceai-api\", http_response_status_code=~\"5..\", deployment_environment=~\"$env\"}[$__interval])))",
+     "legendFormat": "{{http_route}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "bars",
+      "lineWidth": 1,
+      "fillOpacity": 25,
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "stacking": {
+       "mode": "normal",
+       "group": "A"
+      }
+     },
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "gridPos": {
+    "x": 8,
+    "y": 34,
+    "w": 8,
+    "h": 8
+   },
+   "id": 16
+  },
+  {
+   "type": "timeseries",
+   "title": "p95 latency, by route",
+   "description": "Slow routes. /internal/* are called by the voice agent while the caller waits, so they matter most; knowledge/search includes the OpenAI embedding call.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "interval": "1m",
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "histogram_quantile(0.95, sum by (le, http_route) (((max_over_time(http_server_request_duration_seconds_bucket{job=\"voiceai/voiceai-api\", deployment_environment=~\"$env\"}[$__interval]) - (http_server_request_duration_seconds_bucket{job=\"voiceai/voiceai-api\", deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(http_server_request_duration_seconds_bucket{job=\"voiceai/voiceai-api\", deployment_environment=~\"$env\"}[$__interval]))))",
+     "legendFormat": "{{http_route}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "stacking": {
+       "mode": "none",
+       "group": "A"
+      }
+     },
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "gridPos": {
+    "x": 16,
+    "y": 34,
+    "w": 8,
+    "h": 8
+   },
+   "id": 17
   },
   {
    "type": "timeseries",
@@ -354,10 +935,11 @@
     "type": "prometheus",
     "uid": "prometheus"
    },
+   "interval": "1m",
    "targets": [
     {
      "refId": "A",
-     "expr": "histogram_quantile(0.95, sum by (le, http_response_status_code) (rate(http_client_request_duration_seconds_bucket{service_name=\"voiceai-voice\"}[$__rate_interval])))",
+     "expr": "histogram_quantile(0.95, sum by (le, http_response_status_code) (((max_over_time(http_client_request_duration_seconds_bucket{job=\"voiceai/voiceai-voice\", deployment_environment=~\"$env\"}[$__interval]) - (http_client_request_duration_seconds_bucket{job=\"voiceai/voiceai-voice\", deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(http_client_request_duration_seconds_bucket{job=\"voiceai/voiceai-voice\", deployment_environment=~\"$env\"}[$__interval]))))",
      "legendFormat": "p95 status {{http_response_status_code}}",
      "datasource": {
       "type": "prometheus",
@@ -372,7 +954,8 @@
       "drawStyle": "line",
       "lineWidth": 1,
       "fillOpacity": 8,
-      "showPoints": "never",
+      "showPoints": "auto",
+      "pointSize": 6,
       "spanNulls": false,
       "stacking": {
        "mode": "none",
@@ -396,11 +979,11 @@
    },
    "gridPos": {
     "x": 0,
-    "y": 17,
+    "y": 42,
     "w": 8,
     "h": 8
    },
-   "id": 8
+   "id": 18
   },
   {
    "type": "timeseries",
@@ -410,10 +993,11 @@
     "type": "prometheus",
     "uid": "prometheus"
    },
+   "interval": "1m",
    "targets": [
     {
      "refId": "A",
-     "expr": "sum by (event, result) (increase(voiceai_webhooks_livekit_total[$__interval]))",
+     "expr": "sum by (event, result) (((max_over_time(voiceai_webhooks_livekit_total{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_webhooks_livekit_total{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_webhooks_livekit_total{deployment_environment=~\"$env\"}[$__interval])))",
      "legendFormat": "{{event}} {{result}}",
      "datasource": {
       "type": "prometheus",
@@ -428,7 +1012,8 @@
       "drawStyle": "bars",
       "lineWidth": 1,
       "fillOpacity": 25,
-      "showPoints": "never",
+      "showPoints": "auto",
+      "pointSize": 6,
       "spanNulls": false,
       "stacking": {
        "mode": "normal",
@@ -452,11 +1037,11 @@
    },
    "gridPos": {
     "x": 8,
-    "y": 17,
+    "y": 42,
     "w": 8,
     "h": 8
    },
-   "id": 9
+   "id": 19
   },
   {
    "type": "timeseries",
@@ -466,10 +1051,11 @@
     "type": "prometheus",
     "uid": "prometheus"
    },
+   "interval": "1m",
    "targets": [
     {
      "refId": "A",
-     "expr": "sum by (reason) (increase(voiceai_calls_reaped_total[$__interval]))",
+     "expr": "sum by (reason) (((max_over_time(voiceai_calls_reaped_total{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_calls_reaped_total{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_calls_reaped_total{deployment_environment=~\"$env\"}[$__interval])))",
      "legendFormat": "{{reason}}",
      "datasource": {
       "type": "prometheus",
@@ -484,7 +1070,8 @@
       "drawStyle": "bars",
       "lineWidth": 1,
       "fillOpacity": 25,
-      "showPoints": "never",
+      "showPoints": "auto",
+      "pointSize": 6,
       "spanNulls": false,
       "stacking": {
        "mode": "normal",
@@ -508,20 +1095,20 @@
    },
    "gridPos": {
     "x": 16,
-    "y": 17,
+    "y": 42,
     "w": 8,
     "h": 8
    },
-   "id": 10
+   "id": 20
   },
   {
    "type": "row",
    "title": "Dependencies (from spans)",
    "collapsed": false,
-   "id": 11,
+   "id": 21,
    "gridPos": {
     "x": 0,
-    "y": 25,
+    "y": 50,
     "w": 24,
     "h": 1
    },
@@ -535,10 +1122,11 @@
     "type": "prometheus",
     "uid": "prometheus"
    },
+   "interval": "1m",
    "targets": [
     {
      "refId": "A",
-     "expr": "histogram_quantile(0.95, sum by (le, service, span_name) (rate(traces_spanmetrics_latency_bucket{span_kind=\"SPAN_KIND_CLIENT\", span_name!~\"(GET|POST|PATCH|PUT|DELETE).*\"}[$__rate_interval])))",
+     "expr": "histogram_quantile(0.95, sum by (le, service, span_name) (((max_over_time(traces_spanmetrics_latency_bucket{service=~\"voiceai-.*\", span_kind=\"SPAN_KIND_CLIENT\", span_name!~\"(GET|POST|PATCH|PUT|DELETE)( .*)?\"}[$__interval]) - (traces_spanmetrics_latency_bucket{service=~\"voiceai-.*\", span_kind=\"SPAN_KIND_CLIENT\", span_name!~\"(GET|POST|PATCH|PUT|DELETE)( .*)?\"} offset $__interval)) or max_over_time(traces_spanmetrics_latency_bucket{service=~\"voiceai-.*\", span_kind=\"SPAN_KIND_CLIENT\", span_name!~\"(GET|POST|PATCH|PUT|DELETE)( .*)?\"}[$__interval]))))",
      "legendFormat": "{{service}} {{span_name}}",
      "datasource": {
       "type": "prometheus",
@@ -553,7 +1141,8 @@
       "drawStyle": "line",
       "lineWidth": 1,
       "fillOpacity": 8,
-      "showPoints": "never",
+      "showPoints": "auto",
+      "pointSize": 6,
       "spanNulls": false,
       "stacking": {
        "mode": "none",
@@ -577,24 +1166,25 @@
    },
    "gridPos": {
     "x": 0,
-    "y": 26,
+    "y": 51,
     "w": 12,
     "h": 8
    },
-   "id": 12
+   "id": 22
   },
   {
    "type": "timeseries",
-   "title": "Errored spans per second, by service and operation",
+   "title": "Errored spans, by service and operation",
    "description": "Any span that ended with status ERROR (exceptions recorded). Click through to Tempo with { status = error && resource.service.name = \"voiceai-api\" }.",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
    },
+   "interval": "1m",
    "targets": [
     {
      "refId": "A",
-     "expr": "sum by (service, span_name) (rate(traces_spanmetrics_calls_total{status_code=\"STATUS_CODE_ERROR\"}[$__rate_interval]))",
+     "expr": "sum by (service, span_name) (((max_over_time(traces_spanmetrics_calls_total{service=~\"voiceai-.*\", status_code=\"STATUS_CODE_ERROR\"}[$__interval]) - (traces_spanmetrics_calls_total{service=~\"voiceai-.*\", status_code=\"STATUS_CODE_ERROR\"} offset $__interval)) or max_over_time(traces_spanmetrics_calls_total{service=~\"voiceai-.*\", status_code=\"STATUS_CODE_ERROR\"}[$__interval])))",
      "legendFormat": "{{service}} {{span_name}}",
      "datasource": {
       "type": "prometheus",
@@ -604,15 +1194,16 @@
    ],
    "fieldConfig": {
     "defaults": {
-     "unit": "ops",
+     "unit": "short",
      "custom": {
-      "drawStyle": "line",
+      "drawStyle": "bars",
       "lineWidth": 1,
-      "fillOpacity": 8,
-      "showPoints": "never",
+      "fillOpacity": 25,
+      "showPoints": "auto",
+      "pointSize": 6,
       "spanNulls": false,
       "stacking": {
-       "mode": "none",
+       "mode": "normal",
        "group": "A"
       }
      },
@@ -633,20 +1224,20 @@
    },
    "gridPos": {
     "x": 12,
-    "y": 26,
+    "y": 51,
     "w": 12,
     "h": 8
    },
-   "id": 13
+   "id": 23
   },
   {
    "type": "row",
    "title": "Cost and collector",
    "collapsed": false,
-   "id": 14,
+   "id": 24,
    "gridPos": {
     "x": 0,
-    "y": 34,
+    "y": 59,
     "w": 24,
     "h": 1
    },
@@ -654,16 +1245,17 @@
   },
   {
    "type": "timeseries",
-   "title": "LLM tokens per minute (voice)",
+   "title": "LLM tokens (voice)",
    "description": "OpenAI usage from LiveKit's metrics. Input tokens grow with the conversation; a jump without more calls means longer prompts (knowledge passages, tool results).",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
    },
+   "interval": "1m",
    "targets": [
     {
      "refId": "A",
-     "expr": "sum(rate(lk_agents_usage_llm_input_tokens_total[$__rate_interval])) * 60",
+     "expr": "sum(((max_over_time(lk_agents_usage_llm_input_tokens_total{deployment_environment=~\"$env\"}[$__interval]) - (lk_agents_usage_llm_input_tokens_total{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(lk_agents_usage_llm_input_tokens_total{deployment_environment=~\"$env\"}[$__interval])))",
      "legendFormat": "input",
      "datasource": {
       "type": "prometheus",
@@ -672,7 +1264,7 @@
     },
     {
      "refId": "B",
-     "expr": "sum(rate(lk_agents_usage_llm_output_tokens_total[$__rate_interval])) * 60",
+     "expr": "sum(((max_over_time(lk_agents_usage_llm_output_tokens_total{deployment_environment=~\"$env\"}[$__interval]) - (lk_agents_usage_llm_output_tokens_total{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(lk_agents_usage_llm_output_tokens_total{deployment_environment=~\"$env\"}[$__interval])))",
      "legendFormat": "output",
      "datasource": {
       "type": "prometheus",
@@ -684,13 +1276,14 @@
     "defaults": {
      "unit": "short",
      "custom": {
-      "drawStyle": "line",
+      "drawStyle": "bars",
       "lineWidth": 1,
-      "fillOpacity": 8,
-      "showPoints": "never",
+      "fillOpacity": 25,
+      "showPoints": "auto",
+      "pointSize": 6,
       "spanNulls": false,
       "stacking": {
-       "mode": "none",
+       "mode": "normal",
        "group": "A"
       }
      },
@@ -711,24 +1304,25 @@
    },
    "gridPos": {
     "x": 0,
-    "y": 35,
+    "y": 60,
     "w": 8,
     "h": 8
    },
-   "id": 15
+   "id": 25
   },
   {
    "type": "timeseries",
-   "title": "Speech minutes per hour (voice)",
+   "title": "Speech seconds (voice)",
    "description": "Deepgram audio in and ElevenLabs audio out, the two per-minute billed providers.",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
    },
+   "interval": "1m",
    "targets": [
     {
      "refId": "A",
-     "expr": "sum(rate(lk_agents_usage_stt_audio_duration_seconds_total[$__rate_interval])) * 60",
+     "expr": "sum(((max_over_time(lk_agents_usage_stt_audio_duration_seconds_total{deployment_environment=~\"$env\"}[$__interval]) - (lk_agents_usage_stt_audio_duration_seconds_total{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(lk_agents_usage_stt_audio_duration_seconds_total{deployment_environment=~\"$env\"}[$__interval])))",
      "legendFormat": "STT audio",
      "datasource": {
       "type": "prometheus",
@@ -737,7 +1331,7 @@
     },
     {
      "refId": "B",
-     "expr": "sum(rate(lk_agents_usage_tts_audio_duration_seconds_total[$__rate_interval])) * 60",
+     "expr": "sum(((max_over_time(lk_agents_usage_tts_audio_duration_seconds_total{deployment_environment=~\"$env\"}[$__interval]) - (lk_agents_usage_tts_audio_duration_seconds_total{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(lk_agents_usage_tts_audio_duration_seconds_total{deployment_environment=~\"$env\"}[$__interval])))",
      "legendFormat": "TTS audio",
      "datasource": {
       "type": "prometheus",
@@ -749,13 +1343,14 @@
     "defaults": {
      "unit": "s",
      "custom": {
-      "drawStyle": "line",
+      "drawStyle": "bars",
       "lineWidth": 1,
-      "fillOpacity": 8,
-      "showPoints": "never",
+      "fillOpacity": 25,
+      "showPoints": "auto",
+      "pointSize": 6,
       "spanNulls": false,
       "stacking": {
-       "mode": "none",
+       "mode": "normal",
        "group": "A"
       }
      },
@@ -776,11 +1371,11 @@
    },
    "gridPos": {
     "x": 8,
-    "y": 35,
+    "y": 60,
     "w": 8,
     "h": 8
    },
-   "id": 16
+   "id": 26
   },
   {
    "type": "timeseries",
@@ -790,6 +1385,7 @@
     "type": "prometheus",
     "uid": "prometheus"
    },
+   "interval": "1m",
    "targets": [
     {
      "refId": "A",
@@ -802,8 +1398,8 @@
     },
     {
      "refId": "B",
-     "expr": "sum(rate(otelcol_exporter_send_failed_spans_total[$__rate_interval]))",
-     "legendFormat": "failed spans/s",
+     "expr": "sum(((max_over_time(otelcol_exporter_send_failed_spans_total[$__interval]) - (otelcol_exporter_send_failed_spans_total offset $__interval)) or max_over_time(otelcol_exporter_send_failed_spans_total[$__interval])))",
+     "legendFormat": "failed spans",
      "datasource": {
       "type": "prometheus",
       "uid": "prometheus"
@@ -811,8 +1407,8 @@
     },
     {
      "refId": "C",
-     "expr": "sum(rate(otelcol_exporter_send_failed_log_records_total[$__rate_interval]))",
-     "legendFormat": "failed logs/s",
+     "expr": "sum(((max_over_time(otelcol_exporter_send_failed_log_records_total[$__interval]) - (otelcol_exporter_send_failed_log_records_total offset $__interval)) or max_over_time(otelcol_exporter_send_failed_log_records_total[$__interval])))",
+     "legendFormat": "failed logs",
      "datasource": {
       "type": "prometheus",
       "uid": "prometheus"
@@ -820,8 +1416,8 @@
     },
     {
      "refId": "D",
-     "expr": "sum(rate(otelcol_exporter_send_failed_metric_points_total[$__rate_interval]))",
-     "legendFormat": "failed metric points/s",
+     "expr": "sum(((max_over_time(otelcol_exporter_send_failed_metric_points_total[$__interval]) - (otelcol_exporter_send_failed_metric_points_total offset $__interval)) or max_over_time(otelcol_exporter_send_failed_metric_points_total[$__interval])))",
+     "legendFormat": "failed metric points",
      "datasource": {
       "type": "prometheus",
       "uid": "prometheus"
@@ -835,7 +1431,8 @@
       "drawStyle": "line",
       "lineWidth": 1,
       "fillOpacity": 8,
-      "showPoints": "never",
+      "showPoints": "auto",
+      "pointSize": 6,
       "spanNulls": false,
       "stacking": {
        "mode": "none",
@@ -859,11 +1456,11 @@
    },
    "gridPos": {
     "x": 16,
-    "y": 35,
+    "y": 60,
     "w": 8,
     "h": 8
    },
-   "id": 17
+   "id": 27
   },
   {
    "type": "logs",
@@ -876,7 +1473,7 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "{service_namespace=\"voiceai\"} | severity_text=~\"WARN|ERROR|FATAL\"",
+     "expr": "{service_namespace=\"voiceai\", deployment_environment=~\"$env\"} | severity_text=~\"WARN|ERROR|FATAL\"",
      "queryType": "range",
      "datasource": {
       "type": "loki",
@@ -895,11 +1492,11 @@
    },
    "gridPos": {
     "x": 0,
-    "y": 43,
+    "y": 68,
     "w": 24,
     "h": 10
    },
-   "id": 18
+   "id": 28
   }
  ]
 }

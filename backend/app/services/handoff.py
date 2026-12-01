@@ -403,6 +403,7 @@ class HandoffService:
     async def _release_and_continue(
         self, call_id: str, handoff_id: str, receptionist_id: str, reason: str, allowed_states: str
     ) -> bool:
+        before = await self.redis.hgetall(call_key(call_id))  # RELEASE clears the deadline the timing needs
         released = await self.redis.eval(
             RELEASE,
             3,
@@ -418,6 +419,8 @@ class HandoffService:
         if not released:
             return False
         tm.handoff_offers.add(1, {"outcome": reason})  # declined | timeout | join_timeout
+        if reason in ("declined", "timeout"):
+            self._record_offer_response(before, reason)
         await self.redis.sadd(tried_key(call_id), receptionist_id)
         await self.redis.expire(tried_key(call_id), 3600)
         await self._db_update(
@@ -437,8 +440,25 @@ class HandoffService:
             await self._fail(call_id, result.reason or "none_available")
         return True
 
+    def _record_offer_response(self, call: dict[str, str], outcome: str) -> None:
+        """Time since this receptionist's browser was rung (the deadline minus the ring time)."""
+        try:
+            rung_at = float(call["offer_deadline"]) - self.settings.handoff_offer_timeout_s
+        except (KeyError, ValueError):
+            return
+        tm.handoff_offer_response.record(max(0.0, time.time() - rung_at), {"outcome": outcome})
+
     async def decline(self, call_id: str, handoff_id: str, receptionist_id: str) -> bool:
-        return await self._release_and_continue(call_id, handoff_id, receptionist_id, "declined", "offered joining")
+        with tracer.start_as_current_span(
+            "handoff.decline", attributes={"call_id": call_id, "handoff_id": handoff_id}
+        ) as span:
+            released = await self._release_and_continue(
+                call_id, handoff_id, receptionist_id, "declined", "offered joining"
+            )
+            span.set_attribute("handoff.transition_result", int(released))
+            if not released:
+                tm.handoff_rejected.add(1, {"transition": "decline"})
+            return released
 
     async def expire_offer(self, call_id: str, handoff_id: str) -> bool:
         call = await self.redis.hgetall(call_key(call_id))
@@ -574,6 +594,8 @@ class HandoffService:
         ) as span:
             result = await self._accept(call_id, handoff_id, receptionist_id)
             span.set_attribute("handoff.transition_result", result)
+            if result == 0:
+                tm.handoff_rejected.add(1, {"transition": "accept"})
             return result
 
     async def _accept(self, call_id: str, handoff_id: str, receptionist_id: str) -> int:
@@ -592,6 +614,7 @@ class HandoffService:
         )
         if result == 1:
             tm.handoff_offers.add(1, {"outcome": "accepted"})
+            self._record_offer_response(await self.redis.hgetall(call_key(call_id)), "accepted")
         if result in (1, 2):
             # On an idempotent retry the Postgres mirror is written again: the first attempt may have failed after
             # the Redis transition, and `complete` relies on assigned_receptionist_id.
@@ -610,6 +633,8 @@ class HandoffService:
         ) as span:
             result = await self._receptionist_ready(call_id, handoff_id, receptionist_id)
             span.set_attribute("handoff.transition_result", result)
+            if result == 0:
+                tm.handoff_rejected.add(1, {"transition": "receptionist_ready"})
             return result
 
     async def _receptionist_ready(self, call_id: str, handoff_id: str, receptionist_id: str) -> int:
@@ -648,6 +673,8 @@ class HandoffService:
         ) as span:
             result = await self._ai_stopped(call_id, voice_session_id, handoff_id)
             span.set_attribute("handoff.transition_result", result)
+            if result == 0:
+                tm.handoff_rejected.add(1, {"transition": "ai_stopped"})
             return result
 
     async def _ai_stopped(self, call_id: str, voice_session_id: str, handoff_id: str) -> int:

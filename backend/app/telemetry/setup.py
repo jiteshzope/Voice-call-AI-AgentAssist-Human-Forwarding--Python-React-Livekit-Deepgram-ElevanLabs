@@ -1,5 +1,7 @@
 """One OpenTelemetry SDK per OS process: resource, OTLP/HTTP exporters, bounded shutdown, log correlation.
 
+The exporters report their health (`health`), and every process reports its memory and CPU (`runtime`).
+
 `configure` is idempotent: the first call in a process wins (tests configure in-memory exporters before the app
 does; the app's later call then finds telemetry already set up). Telemetry never blocks the caller: spans, metrics
 and logs are batched on background threads with short export timeouts, and shutdown is bounded.
@@ -13,24 +15,25 @@ import os
 import socket
 import threading
 import time
+import uuid
 from dataclasses import dataclass
 from urllib.parse import unquote
 
 from opentelemetry import metrics as metrics_api
 from opentelemetry import trace as trace_api
-from opentelemetry._logs import set_logger_provider
 from opentelemetry.instrumentation.logging.handler import LoggingHandler
 from opentelemetry.sdk._logs import LoggerProvider
 from opentelemetry.sdk._logs.export import BatchLogRecordProcessor, LogExporter
-from opentelemetry.sdk.metrics import Histogram, MeterProvider
+from opentelemetry.sdk.metrics import Counter, Histogram, MeterProvider
 from opentelemetry.sdk.metrics.export import MetricReader, PeriodicExportingMetricReader
 from opentelemetry.sdk.metrics.view import ExplicitBucketHistogramAggregation, View
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExporter
-from opentelemetry.sdk.trace.sampling import ParentBased, TraceIdRatioBased
+from opentelemetry.sdk.trace.sampling import Decision, ParentBased, Sampler, SamplingResult, TraceIdRatioBased
 
 from app.config import Settings, get_settings
+from app.telemetry import health, runtime
 from app.telemetry.redaction import RedactingLogProcessor, RedactingSpanProcessor
 
 logger = logging.getLogger(__name__)
@@ -150,12 +153,10 @@ def _build(
     headers = parse_headers(settings.otel_exporter_otlp_headers)
 
     if span_exporter is None:
-        from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
-
-        span_exporter = OTLPSpanExporter(endpoint=f"{endpoint}/v1/traces", headers=headers, timeout=EXPORT_TIMEOUT_S)
+        span_exporter = health.span_exporter(f"{endpoint}/v1/traces", headers, EXPORT_TIMEOUT_S)
     ratio = min(max(settings.otel_traces_sampler_arg, 0.0), 1.0)
     tracer_provider = TracerProvider(
-        resource=resource, sampler=ParentBased(TraceIdRatioBased(ratio)), shutdown_on_exit=False
+        resource=resource, sampler=ParentBased(WorkflowRootSampler(ratio)), shutdown_on_exit=False
     )
     tracer_provider.add_span_processor(RedactingSpanProcessor())  # before the exporter: rewrites the snapshot
     tracer_provider.add_span_processor(
@@ -169,10 +170,8 @@ def _build(
     trace_api.set_tracer_provider(tracer_provider)
 
     if metric_reader is None:
-        from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
-
         metric_reader = PeriodicExportingMetricReader(
-            OTLPMetricExporter(endpoint=f"{endpoint}/v1/metrics", headers=headers, timeout=EXPORT_TIMEOUT_S),
+            health.metric_exporter(f"{endpoint}/v1/metrics", headers, EXPORT_TIMEOUT_S),
             export_interval_millis=settings.otel_metric_export_interval_s * 1000,
             export_timeout_millis=int(EXPORT_TIMEOUT_S * 1000),
         )
@@ -180,11 +179,10 @@ def _build(
         resource=resource, metric_readers=[metric_reader], views=metric_views(), shutdown_on_exit=False
     )
     metrics_api.set_meter_provider(meter_provider)
+    runtime.register_process_metrics()
 
     if log_exporter is None:
-        from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
-
-        log_exporter = OTLPLogExporter(endpoint=f"{endpoint}/v1/logs", headers=headers, timeout=EXPORT_TIMEOUT_S)
+        log_exporter = health.log_exporter(f"{endpoint}/v1/logs", headers, EXPORT_TIMEOUT_S)
     logger_provider = LoggerProvider(resource=resource, shutdown_on_exit=False)
     logger_provider.add_log_record_processor(RedactingLogProcessor())
     logger_provider.add_log_record_processor(
@@ -192,10 +190,13 @@ def _build(
             log_exporter, schedule_delay_millis=BATCH_DELAY_MS, export_timeout_millis=int(EXPORT_TIMEOUT_S * 1000)
         )
     )
-    set_logger_provider(logger_provider)
+    # Deliberately not installed as the global logger provider: only the handler below may write to it. LiveKit adopts
+    # a global provider and emits the whole conversation through it (scope `chat_history`, one record per turn) when a
+    # session ends, whatever allow_pii says. Without one it creates its own, which only LiveKit Cloud receives.
     handler = LoggingHandler(level=logging.INFO, logger_provider=logger_provider, log_code_attributes=True)
     handler.addFilter(_not_telemetry_internals)
     logging.getLogger().addHandler(handler)
+    _export_uvicorn_errors(handler)
 
     return Telemetry(
         enabled=True,
@@ -208,9 +209,29 @@ def _build(
     )
 
 
+class WorkflowRootSampler(Sampler):
+    """Keeps traces that start with a workflow (a request, a task, a call, a sweep) and drops client spans that have no
+    parent: the poll of the outbox and of the handoff deadlines every second, Celery's heartbeats, gauge queries. They
+    were nearly nine of ten exported spans; `runtime.heartbeats` reports whether those loops work."""
+
+    def __init__(self, ratio: float) -> None:
+        self._ratio = TraceIdRatioBased(ratio)
+
+    def should_sample(
+        self, parent_context, trace_id, name, kind=None, attributes=None, links=None, trace_state=None
+    ) -> SamplingResult:
+        if kind == trace_api.SpanKind.CLIENT:
+            return SamplingResult(Decision.DROP)
+        return self._ratio.should_sample(parent_context, trace_id, name, kind, attributes, links, trace_state)
+
+    def get_description(self) -> str:
+        return f"WorkflowRootSampler({self._ratio.get_description()})"
+
+
 def build_resource(service_name: str, settings: Settings) -> Resource:
-    """Identity of this process. `service.instance.id` includes the pid: several processes share one Railway
-    replica (two uvicorn workers, Celery children, LiveKit job processes) and must not emit identical series."""
+    """Identity of this process. `service.instance.id` includes the pid (several processes share one Railway replica:
+    two uvicorn workers, Celery children, LiveKit job processes) and a random part: pids repeat when a container
+    restarts, and a counter that starts over inside an existing series would look like lost or extra events."""
     replica = os.environ.get("RAILWAY_REPLICA_ID") or socket.gethostname()
     version = (os.environ.get("RAILWAY_GIT_COMMIT_SHA") or "")[:12] or APP_VERSION
     environment = settings.deployment_environment or settings.app_env
@@ -218,7 +239,7 @@ def build_resource(service_name: str, settings: Settings) -> Resource:
         "service.name": service_name,
         "service.namespace": SERVICE_NAMESPACE,
         "service.version": version,
-        "service.instance.id": f"{replica}:{os.getpid()}",
+        "service.instance.id": f"{replica}:{os.getpid()}:{uuid.uuid4().hex[:6]}",
         "deployment.environment": environment,  # Grafana Cloud promotes this one to a label
         "deployment.environment.name": environment,
         "process.pid": os.getpid(),
@@ -242,20 +263,74 @@ def parse_headers(raw: str | None) -> dict[str, str] | None:
     return headers or None
 
 
+class _AllExcept:
+    """A view keeps an attribute when its key is `in attribute_keys`; this keeps everything but the given keys."""
+
+    def __init__(self, *dropped: str) -> None:
+        self._dropped = frozenset(dropped)
+
+    def __contains__(self, key: object) -> bool:
+        return key not in self._dropped
+
+
+# LiveKit stamps these on every measurement: each call would create hundreds of series that never get a second one.
+# The spans keep them.
+PER_CALL_LABELS = _AllExcept("job_id", "room_id")
+
+
 def metric_views() -> list[View]:
+    """Mutually exclusive on purpose: an instrument that matches two views is exported twice."""
     return [
         View(
             instrument_type=Histogram,
             instrument_name="*",
             instrument_unit="s",
+            attribute_keys=PER_CALL_LABELS,
             aggregation=ExplicitBucketHistogramAggregation(SECONDS_BUCKETS),
-        )
+        ),
+        View(instrument_type=Counter, instrument_name="lk.agents.*", attribute_keys=PER_CALL_LABELS),
+        View(
+            instrument_type=Histogram,
+            instrument_name="gen_ai.client.token.usage",
+            instrument_unit="{token}",
+            attribute_keys=PER_CALL_LABELS,
+        ),
     ]
 
 
 def _not_telemetry_internals(record: logging.LogRecord) -> bool:
-    """The SDK's own warnings (export failures) must not be exported through the pipeline that is failing."""
+    """The SDK's own warnings (export failures) must not be exported through the pipeline that is failing, and httpx's
+    INFO line per request only repeats the client span."""
+    if record.name.startswith("httpx") and record.levelno < logging.WARNING:
+        return False
     return not record.name.startswith(("opentelemetry", "urllib3", "requests"))
+
+
+class _UvicornErrors(logging.Filter):
+    """Start-up and lifespan failures. The traceback of a failed request is logged by `app.errors` inside the request's
+    span; uvicorn repeats it after the span has ended, without a trace id."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return record.levelno >= logging.ERROR and not str(record.msg).startswith("Exception in ASGI application")
+
+
+class _Forward(logging.Handler):
+    def __init__(self, target: logging.Handler) -> None:
+        super().__init__(logging.ERROR)
+        self._target = target
+        self.addFilter(_UvicornErrors())
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self._target.handle(record)
+
+
+def _export_uvicorn_errors(handler: logging.Handler) -> None:
+    """uvicorn's loggers do not propagate to the root logger, so its errors need their own way to the exporter.
+    Errors only: its INFO lines contain WebSocket URLs with tickets."""
+    uvicorn_errors = logging.getLogger("uvicorn.error")
+    for existing in [h for h in uvicorn_errors.handlers if isinstance(h, _Forward)]:
+        uvicorn_errors.removeHandler(existing)
+    uvicorn_errors.addHandler(_Forward(handler))
 
 
 class TraceFormatter(logging.Formatter):

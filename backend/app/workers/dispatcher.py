@@ -19,20 +19,23 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.db import create_sync_engine_for
+from app.models.calls import Call, CallState
 from app.models.knowledge import Document, DocumentStatus, DocumentVersion, OutboxEvent, OutboxStatus
-from app.realtime.channels import publish_business_event_sync
+from app.realtime.channels import busy_key, presence_key, publish_business_event_sync
 from app.redis_client import make_sync_redis
 from app.services.documents import INGEST_EVENT, PURGE_EVENT
 from app.telemetry import configure as configure_telemetry
 from app.telemetry import instrument as otel
 from app.telemetry import metrics as tm
 from app.telemetry.context import extract_context
+from app.telemetry.runtime import heartbeats
 
 logger = logging.getLogger("voiceai.dispatcher")
 tracer = trace.get_tracer("voiceai.dispatcher")
 
 MAX_ATTEMPTS = 10
 BATCH_SIZE = 20
+INGESTION_QUEUE_NAME = "ingestion"  # celery_app.INGESTION_QUEUE: the Redis list that holds waiting tasks
 
 Enqueue = Callable[[str], None]
 Publish = Callable[[str, dict], None]
@@ -226,33 +229,54 @@ def fail_stuck_processing(engine: sa.Engine, publish: Publish, max_age_s: int = 
     return len(events)
 
 
-def outbox_gauge_readers(engine: sa.Engine):
-    """Callbacks for the pending-rows gauges; each runs one tiny query on the metric export thread."""
+def system_gauge_readers(engine: sa.Engine, redis_client, broker=None) -> tm.SystemReaders:
+    """Callbacks for the system-wide gauges; each runs one tiny query on the metric export thread and returns None
+    when the dependency cannot answer. `broker` is the Celery broker's Redis (the same instance by default)."""
+    broker = broker or redis_client
 
-    def pending_count() -> int | None:
-        try:
-            with engine.connect() as conn:
-                return int(
-                    conn.execute(
-                        sa.select(sa.func.count())
-                        .select_from(OutboxEvent)
-                        .where(OutboxEvent.status == OutboxStatus.pending)
-                    ).scalar_one()
-                )
-        except Exception:
-            return None
+    def guarded[T](read: Callable[[], T]) -> Callable[[], T | None]:
+        def run() -> T | None:
+            try:
+                return read()
+            except Exception:
+                return None
 
-    def oldest_pending_age_s() -> float | None:
-        try:
-            with engine.connect() as conn:
-                oldest = conn.execute(
-                    sa.select(sa.func.min(OutboxEvent.created_at)).where(OutboxEvent.status == OutboxStatus.pending)
-                ).scalar_one()
-        except Exception:
-            return None
+        return run
+
+    def count_outbox(status: OutboxStatus) -> int:
+        with engine.connect() as conn:
+            query = sa.select(sa.func.count()).select_from(OutboxEvent).where(OutboxEvent.status == status)
+            return int(conn.execute(query).scalar_one())
+
+    def oldest_pending_age_s() -> float:
+        with engine.connect() as conn:
+            oldest = conn.execute(
+                sa.select(sa.func.min(OutboxEvent.created_at)).where(OutboxEvent.status == OutboxStatus.pending)
+            ).scalar_one()
         return 0.0 if oldest is None else max(0.0, (datetime.now(UTC) - oldest).total_seconds())
 
-    return pending_count, oldest_pending_age_s
+    live_states = [state.value for state in CallState if state != CallState.ended]
+
+    def calls_by_state() -> dict[str, int]:
+        with engine.connect() as conn:
+            query = sa.select(Call.status, sa.func.count()).where(Call.status.in_(live_states)).group_by(Call.status)
+            counts = {status: int(count) for status, count in conn.execute(query)}
+        return {state: counts.get(state, 0) for state in live_states}  # zero, not absent, once a state empties
+
+    def receptionists_by_state() -> dict[str, int]:
+        return {
+            state: sum(1 for _ in redis_client.scan_iter(match=pattern, count=500))
+            for state, pattern in (("online", presence_key("*")), ("busy", busy_key("*")))
+        }
+
+    return tm.SystemReaders(
+        outbox_pending=guarded(lambda: count_outbox(OutboxStatus.pending)),
+        outbox_oldest_age_s=guarded(oldest_pending_age_s),
+        outbox_failed=guarded(lambda: count_outbox(OutboxStatus.failed)),
+        calls_by_state=guarded(calls_by_state),
+        queue_depth=guarded(lambda: int(broker.llen(INGESTION_QUEUE_NAME))),
+        receptionists_by_state=guarded(receptionists_by_state),
+    )
 
 
 def housekeeping(engine: sa.Engine, publish: Publish) -> None:
@@ -260,11 +284,15 @@ def housekeeping(engine: sa.Engine, publish: Publish) -> None:
         purged = purge_dispatched(engine)
         if purged:
             logger.info("Purged %d dispatched outbox rows", purged)
+        heartbeats.beat("outbox_purge")
     except Exception:
+        heartbeats.failed("outbox_purge")
         logger.exception("Outbox purge failed")
     try:
         fail_stuck_processing(engine, publish)
+        heartbeats.beat("stuck_processing_check")
     except Exception:
+        heartbeats.failed("stuck_processing_check")
         logger.exception("Stuck-processing check failed")
 
 
@@ -275,8 +303,9 @@ def main() -> None:
     otel.instrument_celery()  # publisher side: the task message carries this trace's context
     engine = create_sync_engine_for(settings)
     otel.instrument_engine(engine)
-    tm.register_outbox_gauges(*outbox_gauge_readers(engine))
     redis_client = make_sync_redis(settings.redis_url)
+    broker = make_sync_redis(settings.broker_url) if settings.broker_url != settings.redis_url else redis_client
+    tm.register_system_gauges(system_gauge_readers(engine, redis_client, broker))
 
     def publish(business_id: str, payload: dict) -> None:
         publish_business_event_sync(redis_client, business_id, payload)
@@ -296,9 +325,12 @@ def main() -> None:
             housekeeping(engine, publish)
             next_housekeeping = time.monotonic() + HOUSEKEEPING_INTERVAL_S
         try:
-            if dispatch_once(engine, celery_enqueue, publish):
+            dispatched = dispatch_once(engine, celery_enqueue, publish)
+            heartbeats.beat("outbox_dispatcher")
+            if dispatched:
                 continue  # drain backlog without sleeping
         except Exception:
+            heartbeats.failed("outbox_dispatcher")
             logger.exception("Dispatcher iteration failed")
         time.sleep(settings.outbox_poll_interval_s)
     engine.dispose()

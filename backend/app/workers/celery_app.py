@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from celery import Celery
-from celery.signals import worker_init, worker_process_init
+from celery.signals import worker_init, worker_process_init, worker_process_shutdown
 
 from app.config import get_settings
 
@@ -69,3 +69,11 @@ def _telemetry_in_worker_process(**_kwargs) -> None:
     configure("ingestion", settings)
     instrument.instrument_process()
     instrument.instrument_celery()
+
+
+@worker_process_shutdown.connect(weak=False)
+def _flush_telemetry_of_worker_process(**_kwargs) -> None:
+    """A prefork child leaves through os._exit, which skips atexit: without this its last spans and metrics are lost."""
+    from app.telemetry import shutdown
+
+    shutdown()

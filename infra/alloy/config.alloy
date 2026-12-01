@@ -72,14 +72,24 @@ otelcol.processor.attributes "redact" {
     pattern = "^gen_ai\\.(input|output|prompt|completion|system_instructions|tool\\.call\\.(arguments|result)).*"
     action  = "delete"
   }
+  // LiveKit's conversation log records (one per turn). The services keep them away from this pipeline; never let them
+  // through if that ever changes.
+  action {
+    key     = "chat_item"
+    pattern = "^chat_item\\..*"
+    action  = "delete"
+  }
   action {
     key     = "enduser"
     pattern = "^(enduser|user)\\..*"
     action  = "delete"
   }
+  // Same expression as SECRET_KEY in backend/app/telemetry/redaction.py (a test compares them). "token" only counts as
+  // the last word of a key: deleting the metric label gen_ai.token.type would merge the input and output series into
+  // one, and gen_ai.usage.*_tokens are counts.
   action {
     key     = "secrets"
-    pattern = "(?i)(authorization|password|passwd|secret|token|api[_-]?key|cookie|credential|phone)"
+    pattern = "(?i)(authorization|password|passwd|secret|api[_-]?key|cookie|credential|(^|[._-])phone|(^|[._-])token$)"
     action  = "delete"
   }
   action {

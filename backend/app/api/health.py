@@ -5,6 +5,9 @@ import asyncio
 from fastapi import APIRouter, Request, Response
 from sqlalchemy import text
 
+from app.telemetry import current as current_telemetry
+from app.telemetry import health as export_health
+
 router = APIRouter(tags=["health"])
 
 
@@ -31,6 +34,14 @@ def _check_realtime(request: Request) -> str:
     return "ok" if task is not None and not task.done() else "error"
 
 
+def _telemetry_state() -> str:
+    """off | starting | ok | failing. Informational only: a broken collector must never take the API out of service."""
+    telemetry = current_telemetry()
+    if telemetry is None or not telemetry.enabled:
+        return export_health.OFF
+    return export_health.current.state()
+
+
 @router.get("/api/health")
 async def health(request: Request, response: Response) -> dict:
     database, redis = await asyncio.gather(_check_database(request), _check_redis(request))
@@ -42,5 +53,6 @@ async def health(request: Request, response: Response) -> dict:
         "database": database,
         "redis": redis,
         "realtime": realtime,
+        "telemetry": _telemetry_state(),
         "process_id": request.app.state.process_id,
     }

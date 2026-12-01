@@ -13,6 +13,8 @@ from typing import Any
 
 import httpx
 
+from app.telemetry import metrics as tm
+
 logger = logging.getLogger(__name__)
 
 RETRY_STATUSES = {502, 503, 504}
@@ -63,6 +65,8 @@ class InternalApi:
             except InternalApiError as exc:
                 if delay is None or not exc.transient:
                     raise
+                # The last path segment is the operation (worker-ready, transcript, ...): bounded, no ids.
+                tm.voice_api_retries.add(1, {"operation": path.rsplit("/", 1)[-1]})
                 logger.warning("%s %s failed (attempt %d: %s); retry in %.1fs", method, path, attempt + 1, exc, delay)
                 await asyncio.sleep(delay)
         raise AssertionError("unreachable")

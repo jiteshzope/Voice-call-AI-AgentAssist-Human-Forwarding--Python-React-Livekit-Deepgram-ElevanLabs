@@ -26,6 +26,7 @@ from app.rag.extract import ExtractionError, extract
 from app.realtime.channels import publish_business_event_sync
 from app.redis_client import make_sync_redis
 from app.services.storage import S3Storage
+from app.telemetry import instrument as otel
 from app.telemetry import metrics as tm
 from app.telemetry.metrics import timed
 from app.workers.celery_app import celery_app
@@ -55,8 +56,10 @@ class IngestionDeps:
 def default_deps() -> IngestionDeps:
     settings: Settings = get_settings()
     redis_client = make_sync_redis(settings.redis_url)
+    engine = create_sync_engine_for(settings)
+    otel.instrument_engine(engine)
     return IngestionDeps(
-        engine=create_sync_engine_for(settings),
+        engine=engine,
         storage=S3Storage(settings),
         embedder=get_embedder(settings),
         publish=lambda business_id, payload: publish_business_event_sync(redis_client, business_id, payload),

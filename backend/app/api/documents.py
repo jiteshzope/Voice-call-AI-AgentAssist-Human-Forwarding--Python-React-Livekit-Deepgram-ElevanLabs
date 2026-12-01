@@ -10,6 +10,7 @@ from app.deps import BusinessUser, RedisDep, SessionDep, SettingsDep
 from app.services import documents as document_service
 from app.services.documents import DocumentOut, FileTooLarge
 from app.services.storage import S3Storage
+from app.telemetry import metrics as tm
 
 business_router = APIRouter(prefix="/api/business/documents", tags=["documents"])
 receptionist_router = APIRouter(prefix="/api/receptionist/businesses/{business_id}/documents", tags=["documents"])
@@ -45,9 +46,13 @@ async def upload(
 ) -> DocumentOut:
     limit = settings.max_upload_mb * 1024 * 1024
     declared = request.headers.get("content-length")
-    if declared and declared.isdigit() and int(declared) > limit + 64 * 1024:
-        raise FileTooLarge(settings.max_upload_mb)
-    data = await _read_limited(file, limit, settings.max_upload_mb)
+    try:
+        if declared and declared.isdigit() and int(declared) > limit + 64 * 1024:
+            raise FileTooLarge(settings.max_upload_mb)
+        data = await _read_limited(file, limit, settings.max_upload_mb)
+    except FileTooLarge:
+        tm.document_uploads.add(1, {"outcome": "rejected_size"})
+        raise
     return await document_service.upload_document(
         session,
         get_storage(request),

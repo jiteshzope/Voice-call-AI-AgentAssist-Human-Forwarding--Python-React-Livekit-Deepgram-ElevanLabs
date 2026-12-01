@@ -41,7 +41,34 @@
   "to": "now"
  },
  "templating": {
-  "list": []
+  "list": [
+   {
+    "name": "env",
+    "label": "Environment",
+    "type": "query",
+    "datasource": {
+     "type": "prometheus",
+     "uid": "${DS_PROMETHEUS}"
+    },
+    "query": {
+     "query": "label_values(target_info{job=~\"voiceai/.*\"}, deployment_environment)",
+     "refId": "env"
+    },
+    "definition": "label_values(target_info{job=~\"voiceai/.*\"}, deployment_environment)",
+    "refresh": 2,
+    "sort": 1,
+    "multi": false,
+    "includeAll": true,
+    "allValue": ".*",
+    "current": {
+     "selected": true,
+     "text": "All",
+     "value": "$__all"
+    },
+    "options": [],
+    "hide": 0
+   }
+  ]
  },
  "annotations": {
   "list": []
@@ -88,7 +115,9 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "sum(increase(voiceai_calls_started_total[$__range]))",
+     "expr": "sum(((max_over_time(voiceai_calls_started_total{deployment_environment=~\"$env\"}[$__range]) - (voiceai_calls_started_total{deployment_environment=~\"$env\"} offset $__range)) or max_over_time(voiceai_calls_started_total{deployment_environment=~\"$env\"}[$__range]))) or vector(0)",
+     "instant": true,
+     "range": false,
      "datasource": {
       "type": "prometheus",
       "uid": "${DS_PROMETHEUS}"
@@ -143,7 +172,9 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "sum(increase(voiceai_calls_reaped_total[$__range])) or vector(0)",
+     "expr": "sum(((max_over_time(voiceai_calls_reaped_total{deployment_environment=~\"$env\"}[$__range]) - (voiceai_calls_reaped_total{deployment_environment=~\"$env\"} offset $__range)) or max_over_time(voiceai_calls_reaped_total{deployment_environment=~\"$env\"}[$__range]))) or vector(0)",
+     "instant": true,
+     "range": false,
      "datasource": {
       "type": "prometheus",
       "uid": "${DS_PROMETHEUS}"
@@ -202,7 +233,9 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "sum(increase(voiceai_voice_jobs_total{outcome=~\"startup_failed|control_failed\"}[$__range])) or vector(0)",
+     "expr": "sum(((max_over_time(voiceai_voice_jobs_total{outcome=~\"startup_failed|control_failed\", deployment_environment=~\"$env\"}[$__range]) - (voiceai_voice_jobs_total{outcome=~\"startup_failed|control_failed\", deployment_environment=~\"$env\"} offset $__range)) or max_over_time(voiceai_voice_jobs_total{outcome=~\"startup_failed|control_failed\", deployment_environment=~\"$env\"}[$__range]))) or vector(0)",
+     "instant": true,
+     "range": false,
      "datasource": {
       "type": "prometheus",
       "uid": "${DS_PROMETHEUS}"
@@ -261,7 +294,9 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "histogram_quantile(0.95, sum by (le) (rate(voiceai_call_ai_connect_latency_seconds_bucket[$__rate_interval])))",
+     "expr": "histogram_quantile(0.95, sum by (le) (((max_over_time(voiceai_call_ai_connect_latency_seconds_bucket{deployment_environment=~\"$env\"}[$__range]) - (voiceai_call_ai_connect_latency_seconds_bucket{deployment_environment=~\"$env\"} offset $__range)) or max_over_time(voiceai_call_ai_connect_latency_seconds_bucket{deployment_environment=~\"$env\"}[$__range]))))",
+     "instant": true,
+     "range": false,
      "datasource": {
       "type": "prometheus",
       "uid": "${DS_PROMETHEUS}"
@@ -324,7 +359,9 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "histogram_quantile(0.95, sum by (le) (rate(lk_agents_turn_e2e_latency_seconds_bucket[$__rate_interval])))",
+     "expr": "histogram_quantile(0.95, sum by (le) (((max_over_time(lk_agents_turn_e2e_latency_seconds_bucket{deployment_environment=~\"$env\"}[$__range]) - (lk_agents_turn_e2e_latency_seconds_bucket{deployment_environment=~\"$env\"} offset $__range)) or max_over_time(lk_agents_turn_e2e_latency_seconds_bucket{deployment_environment=~\"$env\"}[$__range]))))",
+     "instant": true,
+     "range": false,
      "datasource": {
       "type": "prometheus",
       "uid": "${DS_PROMETHEUS}"
@@ -387,7 +424,9 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "sum(increase(voiceai_handoff_completed_total[$__range])) / sum(increase(voiceai_handoff_requests_total{result=\"offered\"}[$__range]))",
+     "expr": "(sum(((max_over_time(voiceai_handoff_completed_total{deployment_environment=~\"$env\"}[$__range]) - (voiceai_handoff_completed_total{deployment_environment=~\"$env\"} offset $__range)) or max_over_time(voiceai_handoff_completed_total{deployment_environment=~\"$env\"}[$__range]))) or vector(0)) / sum(((max_over_time(voiceai_handoff_requests_total{result=\"offered\", deployment_environment=~\"$env\"}[$__range]) - (voiceai_handoff_requests_total{result=\"offered\", deployment_environment=~\"$env\"} offset $__range)) or max_over_time(voiceai_handoff_requests_total{result=\"offered\", deployment_environment=~\"$env\"}[$__range])))",
+     "instant": true,
+     "range": false,
      "datasource": {
       "type": "prometheus",
       "uid": "${DS_PROMETHEUS}"
@@ -440,9 +479,9 @@
    "id": 7
   },
   {
-   "type": "timeseries",
-   "title": "Calls ended, by reason",
-   "description": "customer_hangup / customer_disconnected / handed-off calls ending normally are expected. state_lost, redis_unavailable, agent_disconnected, receptionist_disconnected, max_duration and agent_startup_failed are failures to investigate (click into the logs panel for the call id).",
+   "type": "stat",
+   "title": "Live calls",
+   "description": "Calls that have not ended, whatever their state (from Postgres, reported by the dispatcher).",
    "datasource": {
     "type": "prometheus",
     "uid": "${DS_PROMETHEUS}"
@@ -450,8 +489,379 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "sum by (reason) (increase(voiceai_calls_ended_total[$__interval]))",
-     "legendFormat": "{{reason}}",
+     "expr": "sum (max by (deployment_environment) (voiceai_calls_active{deployment_environment=~\"$env\"}))",
+     "instant": true,
+     "range": false,
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "blue",
+        "value": null
+       }
+      ]
+     },
+     "decimals": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "auto",
+    "justifyMode": "auto"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 5,
+    "w": 4,
+    "h": 4
+   },
+   "id": 8
+  },
+  {
+   "type": "stat",
+   "title": "Calls that could not start",
+   "description": "POST /api/calls/start refused or failed: unknown number, rate limit, LiveKit not configured, Redis down (reasons in the panel below).",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_PROMETHEUS}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum(((max_over_time(voiceai_calls_start_failed_total{deployment_environment=~\"$env\"}[$__range]) - (voiceai_calls_start_failed_total{deployment_environment=~\"$env\"} offset $__range)) or max_over_time(voiceai_calls_start_failed_total{deployment_environment=~\"$env\"}[$__range]))) or vector(0)",
+     "instant": true,
+     "range": false,
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       },
+       {
+        "color": "red",
+        "value": 1
+       }
+      ]
+     },
+     "decimals": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "auto",
+    "justifyMode": "auto"
+   },
+   "gridPos": {
+    "x": 4,
+    "y": 5,
+    "w": 4,
+    "h": 4
+   },
+   "id": 9
+  },
+  {
+   "type": "stat",
+   "title": "Hung up before the AI answered",
+   "description": "Calls that ended while still 'initiated': the voice worker never registered. Several in a row mean no worker takes jobs (voice service down, AGENT_NAME mismatch, LiveKit trouble).",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_PROMETHEUS}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum(((max_over_time(voiceai_calls_ended_total{previous_state=\"initiated\", deployment_environment=~\"$env\"}[$__range]) - (voiceai_calls_ended_total{previous_state=\"initiated\", deployment_environment=~\"$env\"} offset $__range)) or max_over_time(voiceai_calls_ended_total{previous_state=\"initiated\", deployment_environment=~\"$env\"}[$__range]))) or vector(0)",
+     "instant": true,
+     "range": false,
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       },
+       {
+        "color": "orange",
+        "value": 1
+       },
+       {
+        "color": "red",
+        "value": 3
+       }
+      ]
+     },
+     "decimals": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "auto",
+    "justifyMode": "auto"
+   },
+   "gridPos": {
+    "x": 8,
+    "y": 5,
+    "w": 4,
+    "h": 4
+   },
+   "id": 10
+  },
+  {
+   "type": "stat",
+   "title": "Voice sessions that died",
+   "description": "The LiveKit session closed on an unrecoverable STT / LLM / TTS error while the caller was connected: the caller hears nothing. See 'Speech and LLM provider errors'.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_PROMETHEUS}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum(((max_over_time(voiceai_voice_sessions_closed_total{reason=\"error\", deployment_environment=~\"$env\"}[$__range]) - (voiceai_voice_sessions_closed_total{reason=\"error\", deployment_environment=~\"$env\"} offset $__range)) or max_over_time(voiceai_voice_sessions_closed_total{reason=\"error\", deployment_environment=~\"$env\"}[$__range]))) or vector(0)",
+     "instant": true,
+     "range": false,
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       },
+       {
+        "color": "red",
+        "value": 1
+       }
+      ]
+     },
+     "decimals": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "auto",
+    "justifyMode": "auto"
+   },
+   "gridPos": {
+    "x": 12,
+    "y": 5,
+    "w": 4,
+    "h": 4
+   },
+   "id": 11
+  },
+  {
+   "type": "stat",
+   "title": "p95 job start \u2192 first audio",
+   "description": "From the voice job's start until the caller first hears the AI (greeting): registration, model set-up and the first ElevenLabs audio.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_PROMETHEUS}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "histogram_quantile(0.95, sum by (le) (((max_over_time(voiceai_voice_first_audio_seconds_bucket{deployment_environment=~\"$env\"}[$__range]) - (voiceai_voice_first_audio_seconds_bucket{deployment_environment=~\"$env\"} offset $__range)) or max_over_time(voiceai_voice_first_audio_seconds_bucket{deployment_environment=~\"$env\"}[$__range]))))",
+     "instant": true,
+     "range": false,
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       },
+       {
+        "color": "orange",
+        "value": 4
+       },
+       {
+        "color": "red",
+        "value": 8
+       }
+      ]
+     },
+     "decimals": 1
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "auto",
+    "justifyMode": "auto"
+   },
+   "gridPos": {
+    "x": 16,
+    "y": 5,
+    "w": 4,
+    "h": 4
+   },
+   "id": 12
+  },
+  {
+   "type": "stat",
+   "title": "Transcript lines lost",
+   "description": "Lines dropped after all retries: the receptionist who takes over sees an incomplete conversation.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_PROMETHEUS}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum(((max_over_time(voiceai_voice_transcript_dropped_total{deployment_environment=~\"$env\"}[$__range]) - (voiceai_voice_transcript_dropped_total{deployment_environment=~\"$env\"} offset $__range)) or max_over_time(voiceai_voice_transcript_dropped_total{deployment_environment=~\"$env\"}[$__range]))) or vector(0)",
+     "instant": true,
+     "range": false,
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       },
+       {
+        "color": "red",
+        "value": 1
+       }
+      ]
+     },
+     "decimals": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "auto",
+    "justifyMode": "auto"
+   },
+   "gridPos": {
+    "x": 20,
+    "y": 5,
+    "w": 4,
+    "h": 4
+   },
+   "id": 13
+  },
+  {
+   "type": "timeseries",
+   "title": "Live calls, by state",
+   "description": "A state that only grows is where calls get stuck: initiated = no voice worker, offered = nobody answers, joining = receptionists do not arrive, human_connecting = the AI does not hand over.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_PROMETHEUS}"
+   },
+   "interval": "1m",
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (state) (max by (deployment_environment, state) (voiceai_calls_active{deployment_environment=~\"$env\"}))",
+     "legendFormat": "{{state}}",
      "datasource": {
       "type": "prometheus",
       "uid": "${DS_PROMETHEUS}"
@@ -462,10 +872,11 @@
     "defaults": {
      "unit": "short",
      "custom": {
-      "drawStyle": "bars",
+      "drawStyle": "line",
       "lineWidth": 1,
       "fillOpacity": 25,
-      "showPoints": "never",
+      "showPoints": "auto",
+      "pointSize": 6,
       "spanNulls": false,
       "stacking": {
        "mode": "normal",
@@ -489,11 +900,127 @@
    },
    "gridPos": {
     "x": 0,
-    "y": 5,
+    "y": 9,
     "w": 12,
     "h": 8
    },
-   "id": 8
+   "id": 14
+  },
+  {
+   "type": "timeseries",
+   "title": "Calls that could not start, by reason",
+   "description": "unknown_number = the business number is not registered; rate_limited_* = limits hit (abuse or a popular demo); livekit_not_configured / redis_unavailable / error = outage.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_PROMETHEUS}"
+   },
+   "interval": "1m",
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (reason) (((max_over_time(voiceai_calls_start_failed_total{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_calls_start_failed_total{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_calls_start_failed_total{deployment_environment=~\"$env\"}[$__interval])))",
+     "legendFormat": "{{reason}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "bars",
+      "lineWidth": 1,
+      "fillOpacity": 25,
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "stacking": {
+       "mode": "normal",
+       "group": "A"
+      }
+     },
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "gridPos": {
+    "x": 12,
+    "y": 9,
+    "w": 12,
+    "h": 8
+   },
+   "id": 15
+  },
+  {
+   "type": "timeseries",
+   "title": "Calls ended, by reason",
+   "description": "customer_hangup / customer_disconnected / handed-off calls ending normally are expected. state_lost, redis_unavailable, agent_disconnected, receptionist_disconnected, max_duration and agent_startup_failed are failures to investigate (click into the logs panel for the call id).",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_PROMETHEUS}"
+   },
+   "interval": "1m",
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (reason) (((max_over_time(voiceai_calls_ended_total{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_calls_ended_total{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_calls_ended_total{deployment_environment=~\"$env\"}[$__interval])))",
+     "legendFormat": "{{reason}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "bars",
+      "lineWidth": 1,
+      "fillOpacity": 25,
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "stacking": {
+       "mode": "normal",
+       "group": "A"
+      }
+     },
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 17,
+    "w": 12,
+    "h": 8
+   },
+   "id": 16
   },
   {
    "type": "timeseries",
@@ -503,10 +1030,11 @@
     "type": "prometheus",
     "uid": "${DS_PROMETHEUS}"
    },
+   "interval": "1m",
    "targets": [
     {
      "refId": "A",
-     "expr": "histogram_quantile(0.50, sum by (le) (rate(voiceai_call_ai_connect_latency_seconds_bucket[$__rate_interval])))",
+     "expr": "histogram_quantile(0.5, sum by (le) (((max_over_time(voiceai_call_ai_connect_latency_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_call_ai_connect_latency_seconds_bucket{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_call_ai_connect_latency_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]))))",
      "legendFormat": "p50",
      "datasource": {
       "type": "prometheus",
@@ -515,7 +1043,7 @@
     },
     {
      "refId": "B",
-     "expr": "histogram_quantile(0.95, sum by (le) (rate(voiceai_call_ai_connect_latency_seconds_bucket[$__rate_interval])))",
+     "expr": "histogram_quantile(0.95, sum by (le) (((max_over_time(voiceai_call_ai_connect_latency_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_call_ai_connect_latency_seconds_bucket{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_call_ai_connect_latency_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]))))",
      "legendFormat": "p95",
      "datasource": {
       "type": "prometheus",
@@ -530,7 +1058,8 @@
       "drawStyle": "line",
       "lineWidth": 1,
       "fillOpacity": 8,
-      "showPoints": "never",
+      "showPoints": "auto",
+      "pointSize": 6,
       "spanNulls": false,
       "stacking": {
        "mode": "none",
@@ -554,11 +1083,11 @@
    },
    "gridPos": {
     "x": 12,
-    "y": 5,
+    "y": 17,
     "w": 12,
     "h": 8
    },
-   "id": 9
+   "id": 17
   },
   {
    "type": "timeseries",
@@ -568,10 +1097,11 @@
     "type": "prometheus",
     "uid": "${DS_PROMETHEUS}"
    },
+   "interval": "1m",
    "targets": [
     {
      "refId": "A",
-     "expr": "histogram_quantile(0.95, sum by (le) (rate(lk_agents_turn_e2e_latency_seconds_bucket[$__rate_interval])))",
+     "expr": "histogram_quantile(0.95, sum by (le) (((max_over_time(lk_agents_turn_e2e_latency_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]) - (lk_agents_turn_e2e_latency_seconds_bucket{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(lk_agents_turn_e2e_latency_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]))))",
      "legendFormat": "e2e",
      "datasource": {
       "type": "prometheus",
@@ -580,7 +1110,7 @@
     },
     {
      "refId": "B",
-     "expr": "histogram_quantile(0.95, sum by (le) (rate(lk_agents_turn_end_of_turn_delay_seconds_bucket[$__rate_interval])))",
+     "expr": "histogram_quantile(0.95, sum by (le) (((max_over_time(lk_agents_turn_end_of_turn_delay_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]) - (lk_agents_turn_end_of_turn_delay_seconds_bucket{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(lk_agents_turn_end_of_turn_delay_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]))))",
      "legendFormat": "end_of_turn_delay",
      "datasource": {
       "type": "prometheus",
@@ -589,7 +1119,7 @@
     },
     {
      "refId": "C",
-     "expr": "histogram_quantile(0.95, sum by (le) (rate(lk_agents_turn_transcription_delay_seconds_bucket[$__rate_interval])))",
+     "expr": "histogram_quantile(0.95, sum by (le) (((max_over_time(lk_agents_turn_transcription_delay_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]) - (lk_agents_turn_transcription_delay_seconds_bucket{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(lk_agents_turn_transcription_delay_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]))))",
      "legendFormat": "transcription_delay",
      "datasource": {
       "type": "prometheus",
@@ -598,7 +1128,7 @@
     },
     {
      "refId": "D",
-     "expr": "histogram_quantile(0.95, sum by (le) (rate(lk_agents_turn_llm_ttft_seconds_bucket[$__rate_interval])))",
+     "expr": "histogram_quantile(0.95, sum by (le) (((max_over_time(lk_agents_turn_llm_ttft_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]) - (lk_agents_turn_llm_ttft_seconds_bucket{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(lk_agents_turn_llm_ttft_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]))))",
      "legendFormat": "llm_ttft",
      "datasource": {
       "type": "prometheus",
@@ -607,7 +1137,7 @@
     },
     {
      "refId": "E",
-     "expr": "histogram_quantile(0.95, sum by (le) (rate(lk_agents_turn_tts_ttfb_seconds_bucket[$__rate_interval])))",
+     "expr": "histogram_quantile(0.95, sum by (le) (((max_over_time(lk_agents_turn_tts_ttfb_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]) - (lk_agents_turn_tts_ttfb_seconds_bucket{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(lk_agents_turn_tts_ttfb_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]))))",
      "legendFormat": "tts_ttfb",
      "datasource": {
       "type": "prometheus",
@@ -622,7 +1152,8 @@
       "drawStyle": "line",
       "lineWidth": 1,
       "fillOpacity": 8,
-      "showPoints": "never",
+      "showPoints": "auto",
+      "pointSize": 6,
       "spanNulls": false,
       "stacking": {
        "mode": "none",
@@ -646,11 +1177,11 @@
    },
    "gridPos": {
     "x": 0,
-    "y": 13,
+    "y": 25,
     "w": 12,
     "h": 8
    },
-   "id": 10
+   "id": 18
   },
   {
    "type": "timeseries",
@@ -660,10 +1191,11 @@
     "type": "prometheus",
     "uid": "${DS_PROMETHEUS}"
    },
+   "interval": "1m",
    "targets": [
     {
      "refId": "A",
-     "expr": "histogram_quantile(0.95, sum by (le, tool) (rate(voiceai_voice_tool_latency_seconds_bucket[$__rate_interval])))",
+     "expr": "histogram_quantile(0.95, sum by (le, tool) (((max_over_time(voiceai_voice_tool_latency_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_voice_tool_latency_seconds_bucket{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_voice_tool_latency_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]))))",
      "legendFormat": "{{tool}}",
      "datasource": {
       "type": "prometheus",
@@ -678,7 +1210,8 @@
       "drawStyle": "line",
       "lineWidth": 1,
       "fillOpacity": 8,
-      "showPoints": "never",
+      "showPoints": "auto",
+      "pointSize": 6,
       "spanNulls": false,
       "stacking": {
        "mode": "none",
@@ -702,11 +1235,11 @@
    },
    "gridPos": {
     "x": 12,
-    "y": 13,
+    "y": 25,
     "w": 12,
     "h": 8
    },
-   "id": 11
+   "id": 19
   },
   {
    "type": "timeseries",
@@ -716,10 +1249,11 @@
     "type": "prometheus",
     "uid": "${DS_PROMETHEUS}"
    },
+   "interval": "1m",
    "targets": [
     {
      "refId": "A",
-     "expr": "sum by (tool, outcome) (increase(voiceai_voice_tool_calls_total{outcome!=\"ok\"}[$__interval]))",
+     "expr": "sum by (tool, outcome) (((max_over_time(voiceai_voice_tool_calls_total{outcome!=\"ok\", deployment_environment=~\"$env\"}[$__interval]) - (voiceai_voice_tool_calls_total{outcome!=\"ok\", deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_voice_tool_calls_total{outcome!=\"ok\", deployment_environment=~\"$env\"}[$__interval])))",
      "legendFormat": "{{tool}} {{outcome}}",
      "datasource": {
       "type": "prometheus",
@@ -734,7 +1268,8 @@
       "drawStyle": "bars",
       "lineWidth": 1,
       "fillOpacity": 25,
-      "showPoints": "never",
+      "showPoints": "auto",
+      "pointSize": 6,
       "spanNulls": false,
       "stacking": {
        "mode": "normal",
@@ -758,11 +1293,11 @@
    },
    "gridPos": {
     "x": 0,
-    "y": 21,
+    "y": 33,
     "w": 12,
     "h": 8
    },
-   "id": 12
+   "id": 20
   },
   {
    "type": "timeseries",
@@ -772,10 +1307,11 @@
     "type": "prometheus",
     "uid": "${DS_PROMETHEUS}"
    },
+   "interval": "1m",
    "targets": [
     {
      "refId": "A",
-     "expr": "sum by (outcome) (increase(voiceai_voice_jobs_total[$__interval]))",
+     "expr": "sum by (outcome) (((max_over_time(voiceai_voice_jobs_total{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_voice_jobs_total{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_voice_jobs_total{deployment_environment=~\"$env\"}[$__interval])))",
      "legendFormat": "{{outcome}}",
      "datasource": {
       "type": "prometheus",
@@ -790,7 +1326,8 @@
       "drawStyle": "bars",
       "lineWidth": 1,
       "fillOpacity": 25,
-      "showPoints": "never",
+      "showPoints": "auto",
+      "pointSize": 6,
       "spanNulls": false,
       "stacking": {
        "mode": "normal",
@@ -814,103 +1351,26 @@
    },
    "gridPos": {
     "x": 12,
-    "y": 21,
+    "y": 33,
     "w": 12,
     "h": 8
    },
-   "id": 13
-  },
-  {
-   "type": "row",
-   "title": "Handoff to a human",
-   "collapsed": false,
-   "id": 14,
-   "gridPos": {
-    "x": 0,
-    "y": 29,
-    "w": 24,
-    "h": 1
-   },
-   "panels": []
+   "id": 21
   },
   {
    "type": "timeseries",
-   "title": "Handoff requested \u2192 human on the line",
-   "description": "How long the caller holds between asking for a person and the receptionist's microphone opening. `how` says whether the AI confirmed it stopped (ai_stopped) or the API had to force the line open (forced:ai_stop_timeout, forced:agent_left_room).",
+   "title": "Speech and LLM provider errors",
+   "description": "Errors LiveKit reported inside live sessions. stt = Deepgram, llm = OpenAI, tts = ElevenLabs; recoverable=true was retried, false ended the turn or the session. Check the provider's status page and quota.",
    "datasource": {
     "type": "prometheus",
     "uid": "${DS_PROMETHEUS}"
    },
+   "interval": "1m",
    "targets": [
     {
      "refId": "A",
-     "expr": "histogram_quantile(0.50, sum by (le, how) (rate(voiceai_handoff_time_to_human_seconds_bucket[$__rate_interval])))",
-     "legendFormat": "p50 {{how}}",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "${DS_PROMETHEUS}"
-     }
-    },
-    {
-     "refId": "B",
-     "expr": "histogram_quantile(0.95, sum by (le, how) (rate(voiceai_handoff_time_to_human_seconds_bucket[$__rate_interval])))",
-     "legendFormat": "p95 {{how}}",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "${DS_PROMETHEUS}"
-     }
-    }
-   ],
-   "fieldConfig": {
-    "defaults": {
-     "unit": "s",
-     "custom": {
-      "drawStyle": "line",
-      "lineWidth": 1,
-      "fillOpacity": 8,
-      "showPoints": "never",
-      "spanNulls": false,
-      "stacking": {
-       "mode": "none",
-       "group": "A"
-      }
-     },
-     "min": 0
-    },
-    "overrides": []
-   },
-   "options": {
-    "legend": {
-     "displayMode": "list",
-     "placement": "bottom",
-     "showLegend": true
-    },
-    "tooltip": {
-     "mode": "multi",
-     "sort": "desc"
-    }
-   },
-   "gridPos": {
-    "x": 0,
-    "y": 30,
-    "w": 12,
-    "h": 8
-   },
-   "id": 15
-  },
-  {
-   "type": "timeseries",
-   "title": "Receptionist offers, by outcome",
-   "description": "accepted is the goal. timeout = nobody picked up within the ring time, declined = pressed decline, join_timeout = accepted but never arrived in the LiveKit room (browser/mic problems).",
-   "datasource": {
-    "type": "prometheus",
-    "uid": "${DS_PROMETHEUS}"
-   },
-   "targets": [
-    {
-     "refId": "A",
-     "expr": "sum by (outcome) (increase(voiceai_handoff_offers_total[$__interval]))",
-     "legendFormat": "{{outcome}}",
+     "expr": "sum by (provider, recoverable) (((max_over_time(voiceai_voice_provider_errors_total{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_voice_provider_errors_total{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_voice_provider_errors_total{deployment_environment=~\"$env\"}[$__interval])))",
+     "legendFormat": "{{provider}} recoverable={{recoverable}}",
      "datasource": {
       "type": "prometheus",
       "uid": "${DS_PROMETHEUS}"
@@ -924,63 +1384,8 @@
       "drawStyle": "bars",
       "lineWidth": 1,
       "fillOpacity": 25,
-      "showPoints": "never",
-      "spanNulls": false,
-      "stacking": {
-       "mode": "normal",
-       "group": "A"
-      }
-     },
-     "min": 0
-    },
-    "overrides": []
-   },
-   "options": {
-    "legend": {
-     "displayMode": "list",
-     "placement": "bottom",
-     "showLegend": true
-    },
-    "tooltip": {
-     "mode": "multi",
-     "sort": "desc"
-    }
-   },
-   "gridPos": {
-    "x": 12,
-    "y": 30,
-    "w": 12,
-    "h": 8
-   },
-   "id": 16
-  },
-  {
-   "type": "timeseries",
-   "title": "Handoffs that found nobody, by reason",
-   "description": "no_language_match = no assigned receptionist speaks the caller's language; none_online_for_language = they exist but are offline or busy. Both end with the AI offering a callback booking.",
-   "datasource": {
-    "type": "prometheus",
-    "uid": "${DS_PROMETHEUS}"
-   },
-   "targets": [
-    {
-     "refId": "A",
-     "expr": "sum by (reason) (increase(voiceai_handoff_failed_total[$__interval]))",
-     "legendFormat": "{{reason}}",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "${DS_PROMETHEUS}"
-     }
-    }
-   ],
-   "fieldConfig": {
-    "defaults": {
-     "unit": "short",
-     "custom": {
-      "drawStyle": "bars",
-      "lineWidth": 1,
-      "fillOpacity": 25,
-      "showPoints": "never",
+      "showPoints": "auto",
+      "pointSize": 6,
       "spanNulls": false,
       "stacking": {
        "mode": "normal",
@@ -1004,34 +1409,26 @@
    },
    "gridPos": {
     "x": 0,
-    "y": 38,
+    "y": 41,
     "w": 8,
     "h": 8
    },
-   "id": 17
+   "id": 22
   },
   {
    "type": "timeseries",
-   "title": "Forced transitions and expired deadlines",
-   "description": "The safety nets firing. forced:* = the AI never acknowledged the handoff; deadline kinds: offer (ring timeout), join, aistop, rejoin-receptionist / rejoin-agent (participant dropped out). Frequent firing means the voice worker or receptionist clients are misbehaving.",
+   "title": "Voice \u2192 API retries",
+   "description": "Requests of the voice worker that had to be repeated, by operation. A burst means the api was restarting or unreachable; the caller waits during retries.",
    "datasource": {
     "type": "prometheus",
     "uid": "${DS_PROMETHEUS}"
    },
+   "interval": "1m",
    "targets": [
     {
      "refId": "A",
-     "expr": "sum by (how) (increase(voiceai_handoff_completed_total{how=~\"forced.*\"}[$__interval]))",
-     "legendFormat": "{{how}}",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "${DS_PROMETHEUS}"
-     }
-    },
-    {
-     "refId": "B",
-     "expr": "sum by (kind) (increase(voiceai_handoff_deadlines_expired_total{acted=\"true\"}[$__interval]))",
-     "legendFormat": "deadline {{kind}}",
+     "expr": "sum by (operation) (((max_over_time(voiceai_voice_api_retries_total{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_voice_api_retries_total{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_voice_api_retries_total{deployment_environment=~\"$env\"}[$__interval])))",
+     "legendFormat": "{{operation}}",
      "datasource": {
       "type": "prometheus",
       "uid": "${DS_PROMETHEUS}"
@@ -1045,7 +1442,8 @@
       "drawStyle": "bars",
       "lineWidth": 1,
       "fillOpacity": 25,
-      "showPoints": "never",
+      "showPoints": "auto",
+      "pointSize": 6,
       "spanNulls": false,
       "stacking": {
        "mode": "normal",
@@ -1069,25 +1467,106 @@
    },
    "gridPos": {
     "x": 8,
-    "y": 38,
+    "y": 41,
     "w": 8,
     "h": 8
    },
-   "id": 18
+   "id": 23
   },
   {
    "type": "timeseries",
-   "title": "Voice control loop: how transitions were learned",
-   "description": "The voice session reacts to API transitions (receptionist ready, call ended, handoff failed). detected_via=pubsub is the fast path; reconcile means the Redis pub/sub message was missed and the 2 s periodic re-read of the call hash caught it. Any reconcile is a recovered incident.",
+   "title": "Job start \u2192 first audio",
+   "description": "p50 and p95 of the time until the caller hears the greeting.",
    "datasource": {
     "type": "prometheus",
     "uid": "${DS_PROMETHEUS}"
    },
+   "interval": "1m",
    "targets": [
     {
      "refId": "A",
-     "expr": "sum by (transition, detected_via) (increase(voiceai_voice_control_transitions_total[$__interval]))",
-     "legendFormat": "{{transition}} via {{detected_via}}",
+     "expr": "histogram_quantile(0.5, sum by (le) (((max_over_time(voiceai_voice_first_audio_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_voice_first_audio_seconds_bucket{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_voice_first_audio_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]))))",
+     "legendFormat": "p50",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "histogram_quantile(0.95, sum by (le) (((max_over_time(voiceai_voice_first_audio_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_voice_first_audio_seconds_bucket{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_voice_first_audio_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]))))",
+     "legendFormat": "p95",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "stacking": {
+       "mode": "none",
+       "group": "A"
+      }
+     },
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "gridPos": {
+    "x": 16,
+    "y": 41,
+    "w": 8,
+    "h": 8
+   },
+   "id": 24
+  },
+  {
+   "type": "row",
+   "title": "Appointments",
+   "collapsed": false,
+   "id": 25,
+   "gridPos": {
+    "x": 0,
+    "y": 49,
+    "w": 24,
+    "h": 1
+   },
+   "panels": []
+  },
+  {
+   "type": "timeseries",
+   "title": "Booking attempts, by actor and outcome",
+   "description": "by=ai is the voice agent, by=receptionist the dashboard. conflict = the slot was taken or past (some are normal); not_found = the agent invented or reused a slot id; error = bug or outage.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_PROMETHEUS}"
+   },
+   "interval": "1m",
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (action, by, outcome) (((max_over_time(voiceai_bookings_total{action=\"book\", deployment_environment=~\"$env\"}[$__interval]) - (voiceai_bookings_total{action=\"book\", deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_bookings_total{action=\"book\", deployment_environment=~\"$env\"}[$__interval])))",
+     "legendFormat": "{{by}} {{outcome}}",
      "datasource": {
       "type": "prometheus",
       "uid": "${DS_PROMETHEUS}"
@@ -1101,7 +1580,271 @@
       "drawStyle": "bars",
       "lineWidth": 1,
       "fillOpacity": 25,
-      "showPoints": "never",
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "stacking": {
+       "mode": "normal",
+       "group": "A"
+      }
+     },
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 50,
+    "w": 12,
+    "h": 8
+   },
+   "id": 26
+  },
+  {
+   "type": "timeseries",
+   "title": "Cancellations",
+   "description": "Appointments unbooked by receptionists, by outcome.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_PROMETHEUS}"
+   },
+   "interval": "1m",
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (by, outcome) (((max_over_time(voiceai_bookings_total{action=\"cancel\", deployment_environment=~\"$env\"}[$__interval]) - (voiceai_bookings_total{action=\"cancel\", deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_bookings_total{action=\"cancel\", deployment_environment=~\"$env\"}[$__interval])))",
+     "legendFormat": "{{by}} {{outcome}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "bars",
+      "lineWidth": 1,
+      "fillOpacity": 25,
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "stacking": {
+       "mode": "normal",
+       "group": "A"
+      }
+     },
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "gridPos": {
+    "x": 12,
+    "y": 50,
+    "w": 12,
+    "h": 8
+   },
+   "id": 27
+  },
+  {
+   "type": "row",
+   "title": "Handoff to a human",
+   "collapsed": false,
+   "id": 28,
+   "gridPos": {
+    "x": 0,
+    "y": 58,
+    "w": 24,
+    "h": 1
+   },
+   "panels": []
+  },
+  {
+   "type": "timeseries",
+   "title": "Receptionists online and busy",
+   "description": "online = reachable for an offer (presence in Redis), busy = reserved by a call. online = busy means the next caller who wants a person gets nobody.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_PROMETHEUS}"
+   },
+   "interval": "1m",
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (state) (max by (deployment_environment, state) (voiceai_receptionists{deployment_environment=~\"$env\"}))",
+     "legendFormat": "{{state}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "stacking": {
+       "mode": "none",
+       "group": "A"
+      }
+     },
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 59,
+    "w": 8,
+    "h": 8
+   },
+   "id": 29
+  },
+  {
+   "type": "timeseries",
+   "title": "Receptionist response time",
+   "description": "Ring \u2192 accepted / declined / timeout. Accepting close to the ring time (20 s) means offers are noticed late; check sound and browser notifications.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_PROMETHEUS}"
+   },
+   "interval": "1m",
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "histogram_quantile(0.5, sum by (le, outcome) (((max_over_time(voiceai_handoff_offer_response_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_handoff_offer_response_seconds_bucket{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_handoff_offer_response_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]))))",
+     "legendFormat": "p50 {{outcome}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "histogram_quantile(0.95, sum by (le, outcome) (((max_over_time(voiceai_handoff_offer_response_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_handoff_offer_response_seconds_bucket{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_handoff_offer_response_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]))))",
+     "legendFormat": "p95 {{outcome}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "stacking": {
+       "mode": "none",
+       "group": "A"
+      }
+     },
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "gridPos": {
+    "x": 8,
+    "y": 59,
+    "w": 8,
+    "h": 8
+   },
+   "id": 30
+  },
+  {
+   "type": "timeseries",
+   "title": "Refused handoff steps and rings that reached no browser",
+   "description": "accept / decline / receptionist_ready / ai_stopped refused = the call had moved on (stale offer); receptionist_not_in_room = the dashboard is ready but LiveKit does not see the person (microphone permission, network). no_process = the ring went to an API process that no longer exists.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_PROMETHEUS}"
+   },
+   "interval": "1m",
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (transition) (((max_over_time(voiceai_handoff_rejected_total{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_handoff_rejected_total{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_handoff_rejected_total{deployment_environment=~\"$env\"}[$__interval])))",
+     "legendFormat": "refused {{transition}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "sum by (kind, result) (((max_over_time(voiceai_realtime_deliveries_total{result=\"no_process\", deployment_environment=~\"$env\"}[$__interval]) - (voiceai_realtime_deliveries_total{result=\"no_process\", deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_realtime_deliveries_total{result=\"no_process\", deployment_environment=~\"$env\"}[$__interval])))",
+     "legendFormat": "{{kind}} {{result}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "bars",
+      "lineWidth": 1,
+      "fillOpacity": 25,
+      "showPoints": "auto",
+      "pointSize": 6,
       "spanNulls": false,
       "stacking": {
        "mode": "normal",
@@ -1125,11 +1868,319 @@
    },
    "gridPos": {
     "x": 16,
-    "y": 38,
+    "y": 59,
     "w": 8,
     "h": 8
    },
-   "id": 19
+   "id": 31
+  },
+  {
+   "type": "timeseries",
+   "title": "Handoff requested \u2192 human on the line",
+   "description": "How long the caller holds between asking for a person and the receptionist's microphone opening. `how` says whether the AI confirmed it stopped (ai_stopped) or the API had to force the line open (forced:ai_stop_timeout, forced:agent_left_room).",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_PROMETHEUS}"
+   },
+   "interval": "1m",
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "histogram_quantile(0.5, sum by (le, how) (((max_over_time(voiceai_handoff_time_to_human_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_handoff_time_to_human_seconds_bucket{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_handoff_time_to_human_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]))))",
+     "legendFormat": "p50 {{how}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "histogram_quantile(0.95, sum by (le, how) (((max_over_time(voiceai_handoff_time_to_human_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_handoff_time_to_human_seconds_bucket{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_handoff_time_to_human_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]))))",
+     "legendFormat": "p95 {{how}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "stacking": {
+       "mode": "none",
+       "group": "A"
+      }
+     },
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 67,
+    "w": 12,
+    "h": 8
+   },
+   "id": 32
+  },
+  {
+   "type": "timeseries",
+   "title": "Receptionist offers, by outcome",
+   "description": "accepted is the goal. timeout = nobody picked up within the ring time, declined = pressed decline, join_timeout = accepted but never arrived in the LiveKit room (browser/mic problems).",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_PROMETHEUS}"
+   },
+   "interval": "1m",
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (outcome) (((max_over_time(voiceai_handoff_offers_total{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_handoff_offers_total{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_handoff_offers_total{deployment_environment=~\"$env\"}[$__interval])))",
+     "legendFormat": "{{outcome}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "bars",
+      "lineWidth": 1,
+      "fillOpacity": 25,
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "stacking": {
+       "mode": "normal",
+       "group": "A"
+      }
+     },
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "gridPos": {
+    "x": 12,
+    "y": 67,
+    "w": 12,
+    "h": 8
+   },
+   "id": 33
+  },
+  {
+   "type": "timeseries",
+   "title": "Handoffs that found nobody, by reason",
+   "description": "no_language_match = no assigned receptionist speaks the caller's language; none_online_for_language = they exist but are offline or busy. Both end with the AI offering a callback booking.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_PROMETHEUS}"
+   },
+   "interval": "1m",
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (reason) (((max_over_time(voiceai_handoff_failed_total{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_handoff_failed_total{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_handoff_failed_total{deployment_environment=~\"$env\"}[$__interval])))",
+     "legendFormat": "{{reason}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "bars",
+      "lineWidth": 1,
+      "fillOpacity": 25,
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "stacking": {
+       "mode": "normal",
+       "group": "A"
+      }
+     },
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 75,
+    "w": 8,
+    "h": 8
+   },
+   "id": 34
+  },
+  {
+   "type": "timeseries",
+   "title": "Forced transitions and expired deadlines",
+   "description": "The safety nets firing. forced:* = the AI never acknowledged the handoff; deadline kinds: offer (ring timeout), join, aistop, rejoin-receptionist / rejoin-agent (participant dropped out). Frequent firing means the voice worker or receptionist clients are misbehaving.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_PROMETHEUS}"
+   },
+   "interval": "1m",
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (how) (((max_over_time(voiceai_handoff_completed_total{how=~\"forced.*\", deployment_environment=~\"$env\"}[$__interval]) - (voiceai_handoff_completed_total{how=~\"forced.*\", deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_handoff_completed_total{how=~\"forced.*\", deployment_environment=~\"$env\"}[$__interval])))",
+     "legendFormat": "{{how}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "sum by (kind) (((max_over_time(voiceai_handoff_deadlines_expired_total{acted=\"true\", deployment_environment=~\"$env\"}[$__interval]) - (voiceai_handoff_deadlines_expired_total{acted=\"true\", deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_handoff_deadlines_expired_total{acted=\"true\", deployment_environment=~\"$env\"}[$__interval])))",
+     "legendFormat": "deadline {{kind}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "bars",
+      "lineWidth": 1,
+      "fillOpacity": 25,
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "stacking": {
+       "mode": "normal",
+       "group": "A"
+      }
+     },
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "gridPos": {
+    "x": 8,
+    "y": 75,
+    "w": 8,
+    "h": 8
+   },
+   "id": 35
+  },
+  {
+   "type": "timeseries",
+   "title": "Voice control loop: how transitions were learned",
+   "description": "The voice session reacts to API transitions (receptionist ready, call ended, handoff failed). detected_via=pubsub is the fast path; reconcile means the Redis pub/sub message was missed and the 2 s periodic re-read of the call hash caught it. Any reconcile is a recovered incident.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_PROMETHEUS}"
+   },
+   "interval": "1m",
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (transition, detected_via) (((max_over_time(voiceai_voice_control_transitions_total{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_voice_control_transitions_total{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_voice_control_transitions_total{deployment_environment=~\"$env\"}[$__interval])))",
+     "legendFormat": "{{transition}} via {{detected_via}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "bars",
+      "lineWidth": 1,
+      "fillOpacity": 25,
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "stacking": {
+       "mode": "normal",
+       "group": "A"
+      }
+     },
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "gridPos": {
+    "x": 16,
+    "y": 75,
+    "w": 8,
+    "h": 8
+   },
+   "id": 36
   },
   {
    "type": "logs",
@@ -1142,7 +2193,7 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "{service_name=~\"voiceai-(api|voice)\"} | severity_text=~\"WARN|ERROR|FATAL\"",
+     "expr": "{service_name=~\"voiceai-(api|voice)\", deployment_environment=~\"$env\"} | severity_text=~\"WARN|ERROR|FATAL\"",
      "queryType": "range",
      "datasource": {
       "type": "loki",
@@ -1161,11 +2212,11 @@
    },
    "gridPos": {
     "x": 0,
-    "y": 46,
+    "y": 83,
     "w": 12,
     "h": 10
    },
-   "id": 20
+   "id": 37
   },
   {
    "type": "table",
@@ -1179,7 +2230,7 @@
     {
      "refId": "A",
      "queryType": "traceql",
-     "query": "{ name = \"handoff.request\" }",
+     "query": "{ resource.deployment.environment =~ \"$env\" && name = \"handoff.request\" }",
      "limit": 20,
      "tableType": "traces",
      "datasource": {
@@ -1198,11 +2249,11 @@
    },
    "gridPos": {
     "x": 12,
-    "y": 46,
+    "y": 83,
     "w": 12,
     "h": 10
    },
-   "id": 21
+   "id": 38
   }
  ]
 }
