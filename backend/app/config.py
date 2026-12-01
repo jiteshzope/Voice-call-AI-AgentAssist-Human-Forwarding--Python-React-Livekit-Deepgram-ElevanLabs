@@ -199,6 +199,9 @@ class Settings(BaseSettings):
     grafana_cloud_otlp_endpoint: str | None = None  # https://otlp-gateway-<region>.grafana.net/otlp
     grafana_cloud_instance_id: str | None = None
     grafana_cloud_api_token: SecretStr | None = None
+    # Grafana itself, for infra/grafana/alerts.py only (reads them on its own; never a Railway variable).
+    grafana_url: str | None = None  # https://<stack>.grafana.net
+    grafana_service_account_token: SecretStr | None = None
 
     @classmethod
     def settings_customise_sources(

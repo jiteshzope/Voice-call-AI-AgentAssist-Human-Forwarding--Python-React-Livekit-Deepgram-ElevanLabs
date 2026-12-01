@@ -150,6 +150,18 @@ outage of up to an hour (`RETRY_MAX_ELAPSED`) or an Alloy restart loses nothing 
    `{service_namespace="voiceai"}`; Prometheus → `voiceai_calls_started_total`. Start a simulated call and upload a
    document: the two dashboards fill within a minute.
 
+7. **Alerts.** Eight rules that e-mail when callers, receptionists or owners are affected, as code in
+   `infra/grafana/alerts.py`. In Grafana: *Administration → Users and access → Service accounts → Add* (role **Editor**) →
+   *Add token*; put `GRAFANA_URL` (the stack's https address) and `GRAFANA_SERVICE_ACCOUNT_TOKEN` into `secrets.txt` (never
+   on Railway), then:
+   ```
+   python infra/grafana/alerts.py apply --email you@example.com   # again without --email after changing a rule
+   python infra/grafana/alerts.py status
+   ```
+   It creates the folder *Voice AI alerts* and the contact point *Voice AI e-mail* and leaves notification policies and
+   everything else alone. Pause or silence a rule in Grafana (*Alerting → Alert rules*); the next `apply` overwrites edits
+   to these eight rules. An ordinary call e-mails nobody.
+
 Rotating the token later: create a new token (step 3), update `GRAFANA_CLOUD_API_TOKEN` on `alloy`, redeploy, then
 delete the old token in the portal. A wrong or expired token shows up in the alloy logs as `Exporting failed …
 401` and in the *Service health* dashboard's "Alloy export queue" panel (queue grows, then `send_failed` counts).
