@@ -114,6 +114,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await app.state.engine.dispose()
 
     app = FastAPI(title="Voice-AI Receptionist API", version="0.1.0", lifespan=lifespan)
+    install_error_handlers(app)  # before CORS, so that error responses carry its headers
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
@@ -121,7 +122,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
-    install_error_handlers(app)
     for module in (health, auth, admin, me, business, receptionist, calls, internal_calls, handoff, webhooks):
         app.include_router(module.router)
     app.include_router(documents.business_router)

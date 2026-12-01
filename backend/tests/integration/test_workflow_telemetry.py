@@ -174,8 +174,9 @@ async def test_a_failed_booking_never_exports_the_caller(client, env, telemetry,
     with engine.begin() as conn:
         conn.execute(sa.text("ALTER TABLE bookings ADD CONSTRAINT forced_failure CHECK (customer_name <> 'Erika Muster') NOT VALID"))
     telemetry.clear()
+    failed_requests = telemetry.histogram_count("http.server.request.duration", **{"http.response.status_code": 500})
     try:
-        transport = httpx.ASGITransport(app=env["app"], raise_app_exceptions=False)
+        transport = httpx.ASGITransport(app=env["app"])  # nothing escapes to the server any more
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as c:
             r = await c.post(f"/internal/calls/{call_id}/bookings?note=secret-query", headers=INTERNAL, json={
                 "slot_id": slot["id"], "customer_name": "Erika Muster", "customer_email": "erika@example.org",
@@ -201,6 +202,11 @@ async def test_a_failed_booking_never_exports_the_caller(client, env, telemetry,
     [failure] = failures
     server = next(s for s in spans if s.kind == trace.SpanKind.SERVER and s.attributes.get("http.route", "").endswith("/bookings"))
     assert failure.trace_id == server.context.trace_id and failure.severity_text == "ERROR"
+    # What the dashboards and the 5xx alert read: the span's status and the request metric.
+    assert server.status.status_code == trace.StatusCode.ERROR
+    assert [e.name for e in server.events if e.name == "exception"]
+    now = telemetry.histogram_count("http.server.request.duration", **{"http.response.status_code": 500})
+    assert now == failed_requests + 1
     assert "IntegrityError" in failure.attributes["exception.stacktrace"]
     [book] = [s for s in spans if s.name == "booking.book"]
     assert book.attributes["booking.outcome"] == "error" and book.status.status_code == trace.StatusCode.ERROR
@@ -319,9 +325,6 @@ class BrokenLLM:
 
 class BrokenEmbedder(MockEmbedder):
     async def aembed_texts(self, texts):
-        import asyncio
-
-        await asyncio.sleep(0.3)  # after the parallel keyword query: the failure, not their interleaving, is the point
         raise RuntimeError("embedding service is down")
 
 
@@ -372,8 +375,7 @@ async def test_document_upload_and_delete_outcomes(client, app, grows, monkeypat
             raise OSError("s3 unavailable")
 
         m.setattr(app.state.storage, "put_object", unavailable)
-        with pytest.raises(OSError):
-            await upload("telemetry2.md", b"# x\n\ny")
+        assert (await upload("telemetry2.md", b"# x\n\ny")).status_code == 500
     with grows(("voiceai.documents.deleted", {})):
         assert (await client.delete(f"/api/business/documents/{document['id']}", headers=owner)).status_code == 204
 

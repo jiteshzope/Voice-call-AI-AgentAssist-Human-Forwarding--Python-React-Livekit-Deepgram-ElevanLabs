@@ -66,10 +66,11 @@ def _python(*args: str) -> list[str]:
 
 
 def build_processes(args: argparse.Namespace) -> list[tuple[str, list[str]]]:
-    procs: list[tuple[str, list[str]]] = [
-        ("api-a", _python("-m", "uvicorn", "app.main:app", "--host", args.host, "--port", "8000")),
-        ("api-b", _python("-m", "uvicorn", "app.main:app", "--host", args.host, "--port", "8001")),
-    ]
+    def api(port: int) -> list[str]:  # same keep-alive as production (see the Dockerfile)
+        server = ("-m", "uvicorn", "app.main:app", "--host", args.host, "--port", str(port))
+        return _python(*server, "--timeout-keep-alive", "75")
+
+    procs: list[tuple[str, list[str]]] = [("api-a", api(8000)), ("api-b", api(8001))]
     if not args.no_workers:
         if _has_module("app.workers.dispatcher"):
             procs.append(("dispatcher", _python("-m", "app.workers.dispatcher")))
