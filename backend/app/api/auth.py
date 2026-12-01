@@ -11,6 +11,7 @@ from sqlalchemy.orm import selectinload
 from app.deps import CurrentUser, RedisDep, SessionDep, SettingsDep
 from app.models.identity import Business, User, UserRole
 from app.security import create_access_token, hash_password, verify_password
+from app.telemetry import metrics as tm
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -77,7 +78,12 @@ async def login(
     key = _failure_key(email, _client_ip(request))
 
     failures = int(await redis.get(key) or 0)
+    def count(result: str) -> None:
+        # The role comes from the request body, but it is an enum: bounded, and the identity never becomes a label.
+        tm.auth_logins.add(1, {"role": body.role.value, "result": result})
+
     if failures >= settings.login_max_failures:
+        count("locked_out")
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many failed attempts, try again later")
 
     user = await session.scalar(select(User).where(User.email == email))
@@ -91,13 +97,16 @@ async def login(
             failures, _ = await pipe.execute()
         # Decide on the counter's own result: a burst of parallel attempts cannot all slip past the pre-check.
         if int(failures) > settings.login_max_failures:
+            count("locked_out")
             raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many failed attempts, try again later")
+        count("invalid")
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail=INVALID_CREDENTIALS)
 
     await redis.delete(key)
     token = create_access_token(
         settings, user_id=str(user.id), role=user.role.value, password_changed_at=user.password_changed_at
     )
+    count("ok")
     return LoginResponse(access_token=token, user=await load_user_out(session, user))
 
 

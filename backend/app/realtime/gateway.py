@@ -25,6 +25,7 @@ from app.realtime.channels import BUSINESS_PATTERN, api_channel, ws_ticket_key
 from app.realtime.presence import notify_user, refresh_connection, register_connection, unregister_connection
 from app.realtime.registry import Connection, ConnectionRegistry
 from app.telemetry import metrics as tm
+from app.telemetry.runtime import heartbeats
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +71,7 @@ async def websocket_endpoint(websocket: WebSocket, ticket: str | None = Query(de
     claims = await redis.getdel(ws_ticket_key(ticket)) if ticket else None
     await websocket.accept()
     if not claims:
+        tm.ws_rejected.add(1, {"reason": "invalid_ticket" if ticket else "missing_ticket"})
         await websocket.close(code=CLOSE_UNAUTHORIZED, reason="Invalid or expired ticket")
         return
 
@@ -87,6 +89,7 @@ async def websocket_endpoint(websocket: WebSocket, ticket: str | None = Query(de
     registry: ConnectionRegistry = app.state.connections
     registry.add(connection)
     tm.ws_connections.add(1, {"role": role})
+    close_reason = "client"
     # From here on the socket is in the registry: every exit path (including a Redis error while registering) must
     # reach the cleanup below, or this process would keep forwarding events to a dead socket.
     try:
@@ -119,13 +122,22 @@ async def websocket_endpoint(websocket: WebSocket, ticket: str | None = Query(de
                     presence_ttl=ttl,
                 )
                 await connection.send({"type": "heartbeat.ack"})
-    except (WebSocketDisconnect, TimeoutError, RuntimeError, ValueError):
+    except WebSocketDisconnect:
         pass
+    except TimeoutError:
+        close_reason = "idle"  # no heartbeat: a sleeping laptop or a dead network, the browser never said goodbye
+    except (RuntimeError, ValueError):
+        close_reason = "protocol"
+    except asyncio.CancelledError:
+        close_reason = "shutdown"
+        raise
     except Exception:
+        close_reason = "error"
         logger.exception("WebSocket %s for user %s closed on error", connection.connection_id, user_id)
     finally:
         registry.remove(connection.connection_id)
         tm.ws_connections.add(-1, {"role": role})
+        tm.ws_closed.add(1, {"role": role, "reason": close_reason})
         # Shielded: a disconnect can cancel this handler, but stale presence must still be removed.
         cleanup = asyncio.ensure_future(
             unregister_connection(redis, user_id=user_id, role=role, connection_id=connection.connection_id)
@@ -157,6 +169,7 @@ async def _forward(app: FastAPI, message: dict[str, Any]) -> None:
 async def run_subscriber(app: FastAPI, ready: asyncio.Event) -> None:
     """Background task (one per process): relays Redis pub/sub messages to local sockets."""
     redis = app.state.redis
+    heartbeats.started("realtime_subscriber")
     while True:
         try:
             async with redis.pubsub() as pubsub:
@@ -165,6 +178,7 @@ async def run_subscriber(app: FastAPI, ready: asyncio.Event) -> None:
                 ready.set()
                 while True:
                     message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
+                    heartbeats.beat("realtime_subscriber")
                     if message is None:
                         continue
                     try:
@@ -174,6 +188,7 @@ async def run_subscriber(app: FastAPI, ready: asyncio.Event) -> None:
         except asyncio.CancelledError:
             raise
         except Exception:
+            heartbeats.failed("realtime_subscriber")
             logger.exception("Realtime subscriber lost its Redis connection; reconnecting")
             await asyncio.sleep(1)
 

@@ -7,6 +7,7 @@ import re
 from typing import Any, Protocol
 
 from app.config import Settings
+from app.telemetry.usage import record_error, record_usage
 
 
 class LLMError(Exception):
@@ -16,9 +17,14 @@ class LLMError(Exception):
 class LLM(Protocol):
     model_name: str
 
-    async def complete_text(self, system: str, user: str, max_output_tokens: int = 400) -> str: ...
+    # `operation` labels token usage and errors: rerank | answer | other.
+    async def complete_text(
+        self, system: str, user: str, max_output_tokens: int = 400, *, operation: str = "other"
+    ) -> str: ...
 
-    async def complete_json(self, system: str, user: str, max_output_tokens: int = 600) -> dict[str, Any]: ...
+    async def complete_json(
+        self, system: str, user: str, max_output_tokens: int = 600, *, operation: str = "other"
+    ) -> dict[str, Any]: ...
 
 
 class OpenAILLM:
@@ -32,7 +38,9 @@ class OpenAILLM:
         # gpt-5 family are reasoning models; "minimal" keeps latency and cost lowest.
         return {"reasoning_effort": "minimal"} if self.model_name.startswith(("gpt-5", "o")) else {}
 
-    async def complete_text(self, system: str, user: str, max_output_tokens: int = 400) -> str:
+    async def complete_text(
+        self, system: str, user: str, max_output_tokens: int = 400, *, operation: str = "other"
+    ) -> str:
         try:
             resp = await self._client.chat.completions.create(
                 model=self.model_name,
@@ -41,10 +49,14 @@ class OpenAILLM:
                 **self._reasoning(),
             )
         except Exception as exc:
+            record_error(operation, exc)
             raise LLMError(str(exc)) from exc
+        record_usage(operation, resp.usage)
         return (resp.choices[0].message.content or "").strip()
 
-    async def complete_json(self, system: str, user: str, max_output_tokens: int = 600) -> dict[str, Any]:
+    async def complete_json(
+        self, system: str, user: str, max_output_tokens: int = 600, *, operation: str = "other"
+    ) -> dict[str, Any]:
         try:
             resp = await self._client.chat.completions.create(
                 model=self.model_name,
@@ -53,8 +65,10 @@ class OpenAILLM:
                 max_completion_tokens=max_output_tokens,
                 **self._reasoning(),
             )
+            record_usage(operation, resp.usage)
             return json.loads(resp.choices[0].message.content or "{}")
         except Exception as exc:
+            record_error(operation, exc)
             raise LLMError(str(exc)) from exc
 
 
@@ -74,10 +88,14 @@ class MockLLM:
 
     model_name = "mock-llm"
 
-    async def complete_text(self, system: str, user: str, max_output_tokens: int = 400) -> str:
+    async def complete_text(
+        self, system: str, user: str, max_output_tokens: int = 400, *, operation: str = "other"
+    ) -> str:
         return "Mock answer."
 
-    async def complete_json(self, system: str, user: str, max_output_tokens: int = 600) -> dict[str, Any]:
+    async def complete_json(
+        self, system: str, user: str, max_output_tokens: int = 600, *, operation: str = "other"
+    ) -> dict[str, Any]:
         return {}
 
 

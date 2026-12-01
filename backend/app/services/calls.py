@@ -53,6 +53,12 @@ def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+class CallStartFailed(DomainError):
+    def __init__(self, detail: str, reason: str):
+        super().__init__(503, detail)
+        self.reason = reason
+
+
 async def record_event(
     session: AsyncSession, call_id: uuid.UUID, type_: str, data: dict[str, Any] | None = None
 ) -> None:
@@ -70,6 +76,7 @@ async def start_call(
         )
     ).first()
     if row is None:
+        tm.calls_start_failed.add(1, {"reason": "unknown_number"})
         raise NotFound("This number is not in service")
     number, business = row
 
@@ -77,7 +84,14 @@ async def start_call(
     with tracer.start_as_current_span(
         "call.start", attributes={"call_id": str(call_id), "business_id": str(business.id)}
     ) as span:
-        result = await _start_call(session, redis, settings, call_id, number, business, customer_number)
+        try:
+            result = await _start_call(session, redis, settings, call_id, number, business, customer_number)
+        except CallStartFailed as exc:
+            tm.calls_start_failed.add(1, {"reason": exc.reason})
+            raise
+        except Exception:
+            tm.calls_start_failed.add(1, {"reason": "error"})
+            raise
         span.set_attribute("livekit.room", result["roomName"])
         tm.calls_started.add(1)
         return result
@@ -92,7 +106,7 @@ async def _start_call(session, redis, settings, call_id, number, business, custo
             settings, call_id=str(call_id), room_name=room_name, display_name=customer_number, trace=inject_carrier()
         )
     except livekit_service.LiveKitNotConfigured as exc:
-        raise DomainError(503, str(exc)) from exc
+        raise CallStartFailed(str(exc), "livekit_not_configured") from exc
 
     call = Call(
         id=call_id,
@@ -132,7 +146,9 @@ async def _start_call(session, redis, settings, call_id, number, business, custo
         call.end_reason = "redis_unavailable"
         await record_event(session, call_id, "ended", {"reason": "redis_unavailable", "error": str(exc)[:500]})
         await session.commit()
-        raise DomainError(503, "The call service is temporarily unavailable, please try again") from exc
+        raise CallStartFailed(
+            "The call service is temporarily unavailable, please try again", "redis_unavailable"
+        ) from exc
 
     return {
         "callId": str(call_id),

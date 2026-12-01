@@ -218,6 +218,7 @@ class TranscriptRecorder:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # one lost line must not stop the drain for the rest of the call
+                tm.voice_transcript_dropped.add(1)
                 logger.warning("transcript line %d dropped: %s", seq, exc)
             finally:
                 self._queue.task_done()
@@ -227,6 +228,59 @@ class TranscriptRecorder:
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(self._queue.join(), wait_s)
         self._task.cancel()
+
+
+class SessionObserver:
+    """Counts what goes wrong inside a live AgentSession. LiveKit reports provider failures only as session events: an
+    unrecoverable one closes the session while the job, the room and the caller stay connected, in silence."""
+
+    PROVIDERS = {"stt_error": "stt", "llm_error": "llm", "tts_error": "tts"}
+
+    def __init__(self, call_id: str, span: trace.Span, started: float):
+        self.call_id = call_id
+        self.span = span
+        self.started = started
+        self.first_audio_s: float | None = None
+
+    def attach(self, session: AgentSession) -> None:
+        session.on("error", self.on_error)
+        session.on("close", self.on_close)
+        session.on("agent_state_changed", self.on_agent_state_changed)
+
+    def on_error(self, event: Any) -> None:
+        error = getattr(event, "error", None)
+        provider = self.PROVIDERS.get(str(getattr(error, "type", "")), "other")
+        recoverable = bool(getattr(error, "recoverable", False))
+        cause = getattr(error, "error", None) or error
+        tm.voice_provider_errors.add(1, {"provider": provider, "recoverable": recoverable})
+        # The class and status code only: provider messages can quote the request, i.e. what the caller said.
+        self.span.add_event(
+            "voice.provider_error",
+            {
+                "voice.provider": provider,
+                "voice.recoverable": recoverable,
+                "error.type": type(cause).__name__,
+                "http.response.status_code": int(getattr(cause, "status_code", 0) or 0),
+            },
+        )
+        level = logging.WARNING if recoverable else logging.ERROR
+        logger.log(level, "Call %s: %s error in the voice session (%s, recoverable=%s)",
+                   self.call_id, provider, type(cause).__name__, recoverable)
+
+    def on_close(self, event: Any) -> None:
+        reason = getattr(getattr(event, "reason", None), "value", None) or "unknown"
+        tm.voice_sessions_closed.add(1, {"reason": reason})
+        self.span.set_attribute("voice.session_close_reason", reason)
+        if reason == "error":
+            self.span.set_status(trace.StatusCode.ERROR, "voice session closed on error")
+            logger.error("Call %s: the voice session closed on an unrecoverable error; the caller hears nothing",
+                         self.call_id)
+
+    def on_agent_state_changed(self, event: Any) -> None:
+        if self.first_audio_s is None and getattr(event, "new_state", None) == "speaking":
+            self.first_audio_s = time.perf_counter() - self.started
+            tm.voice_first_audio.record(self.first_audio_s)
+            self.span.set_attribute("voice.first_audio_s", self.first_audio_s)
 
 
 def build_session(settings: Settings, vad: Any) -> AgentSession:
@@ -342,6 +396,7 @@ async def entrypoint(ctx: JobContext) -> None:
     recorder = TranscriptRecorder(api, call_id)
     session.on("user_input_transcribed", recorder.on_transcribed)
     session.on("conversation_item_added", recorder.on_item)
+    SessionObserver(call_id, call_span, started).attach(session)
 
     customer = customer_identity(call_id)
 

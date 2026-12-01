@@ -14,6 +14,7 @@ from typing import Any
 from redis.asyncio import Redis
 
 from app.realtime.channels import api_channel, presence_key, user_connections_key
+from app.telemetry import metrics as tm
 
 USER_CONNECTIONS_TTL_S = 60
 
@@ -98,10 +99,26 @@ async def get_presence(redis: Redis, receptionist_id: str) -> dict[str, Any] | N
 async def notify_user(redis: Redis, user_id: str, payload: dict[str, Any]) -> int:
     """Deliver an event to every socket of a user, whichever FastAPI process holds it. Returns publishes made."""
     routes = await redis.hgetall(user_connections_key(user_id))
+    if not routes:
+        _count_delivery("user_event", "offline")
     for connection_id, process_id in routes.items():
-        await redis.publish(api_channel(process_id), json.dumps({"connection_id": connection_id, "payload": payload}))
+        await _publish(redis, "user_event", process_id, connection_id, payload)
     return len(routes)
 
 
 async def notify_connection(redis: Redis, process_id: str, connection_id: str, payload: dict[str, Any]) -> None:
-    await redis.publish(api_channel(process_id), json.dumps({"connection_id": connection_id, "payload": payload}))
+    """Ring exactly one socket (a receptionist's presence record names it)."""
+    await _publish(redis, "offer", process_id, connection_id, payload)
+
+
+async def _publish(redis: Redis, kind: str, process_id: str, connection_id: str, payload: dict[str, Any]) -> None:
+    receivers = await redis.publish(
+        api_channel(process_id), json.dumps({"connection_id": connection_id, "payload": payload})
+    )
+    # No receiver: the process that owned the socket is gone and its routing record has not expired yet. An offer lost
+    # here rings nobody until the offer deadline moves on.
+    _count_delivery(kind, "delivered" if receivers else "no_process")
+
+
+def _count_delivery(kind: str, result: str) -> None:
+    tm.realtime_deliveries.add(1, {"kind": kind, "result": result})

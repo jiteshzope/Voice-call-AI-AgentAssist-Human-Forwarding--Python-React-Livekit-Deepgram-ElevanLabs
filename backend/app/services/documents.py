@@ -22,6 +22,7 @@ from app.errors import DomainError, NotFound
 from app.models.knowledge import Document, DocumentStatus, DocumentVersion, OutboxEvent
 from app.realtime.channels import publish_business_event
 from app.services.storage import S3Storage
+from app.telemetry import metrics as tm
 from app.telemetry.context import with_trace
 
 logger = logging.getLogger(__name__)
@@ -141,7 +142,11 @@ async def upload_document(
     filename: str,
     data: bytes,
 ) -> DocumentOut:
-    kind = sniff_kind(filename, data)
+    try:
+        kind = sniff_kind(filename, data)
+    except UnsupportedFile:
+        tm.document_uploads.add(1, {"outcome": "rejected_type"})
+        raise
     display_name = sanitize_filename(filename)
     document_id = uuid.uuid4()
     key = object_key(storage, business_id, document_id, 1, kind.extensions[0])
@@ -163,13 +168,17 @@ async def upload_document(
 
 async def _store_upload(session, storage, business_id, uploaded_by, document_id, display_name, key, kind, data):
     # 1) S3 first: the object must exist before anything references it.
-    await asyncio.to_thread(
-        storage.put_object,
-        key,
-        data,
-        kind.content_type,
-        {"business-id": str(business_id), "document-id": str(document_id)},
-    )
+    try:
+        await asyncio.to_thread(
+            storage.put_object,
+            key,
+            data,
+            kind.content_type,
+            {"business-id": str(business_id), "document-id": str(document_id)},
+        )
+    except Exception:
+        tm.document_uploads.add(1, {"outcome": "storage_failed"})
+        raise
 
     # 2) One DB transaction for the document, its version and the outbox event (S3 cannot join this transaction).
     try:
@@ -202,6 +211,7 @@ async def _store_upload(session, storage, business_id, uploaded_by, document_id,
         )
         await session.commit()
     except Exception:
+        tm.document_uploads.add(1, {"outcome": "database_failed"})
         await session.rollback()
         # 3) Compensate: never leave an orphaned object behind.
         try:
@@ -209,6 +219,7 @@ async def _store_upload(session, storage, business_id, uploaded_by, document_id,
         except Exception:  # pragma: no cover - logged for manual cleanup
             logger.exception("Failed to delete orphaned S3 object %s", key)
         raise
+    tm.document_uploads.add(1, {"outcome": "stored"})
     await session.refresh(document)
     return _StoredUpload(document=_out(document, version), version_id=str(version.id))
 
@@ -254,6 +265,7 @@ async def _delete_document(session: AsyncSession, redis, *, business_id: uuid.UU
     )
     await session.execute(delete(Document).where(Document.id == document_id))
     await session.commit()
+    tm.documents_deleted.add(1)
 
     event = {
         "type": "document.deleted",

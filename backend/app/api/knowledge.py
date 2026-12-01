@@ -48,7 +48,9 @@ def get_llm_dep(request: Request) -> LLM:
     return request.app.state.llm
 
 
-async def _search(request: Request, session, business_id: uuid.UUID, body: SearchRequest) -> SearchResult:
+async def _search(
+    request: Request, session, business_id: uuid.UUID, body: SearchRequest, caller: str
+) -> SearchResult:
     rerank = request.app.state.settings.rag_rerank if body.rerank is None else body.rerank
     return await retrieval.search(
         session,
@@ -59,6 +61,7 @@ async def _search(request: Request, session, business_id: uuid.UUID, body: Searc
         top_k=body.top_k,
         rerank=rerank,
         answer=body.answer,
+        caller=caller,
     )
 
 
@@ -66,14 +69,14 @@ async def _search(request: Request, session, business_id: uuid.UUID, body: Searc
 async def receptionist_search(
     body: SearchRequest, request: Request, business: AssignedBusiness, session: SessionDep
 ) -> SearchResult:
-    return await _search(request, session, business.id, body)
+    return await _search(request, session, business.id, body, "receptionist")
 
 
 @router.post("/api/business/knowledge/search", response_model=SearchResult)
 async def business_search(
     body: SearchRequest, request: Request, business: CurrentBusiness, session: SessionDep
 ) -> SearchResult:
-    return await _search(request, session, business.id, body)
+    return await _search(request, session, business.id, body, "business")
 
 
 @internal_router.post("/businesses/{business_id}/knowledge/search", response_model=SearchResult)
@@ -85,7 +88,7 @@ async def internal_search(
     # The voice agent needs low latency: no LLM rerank unless explicitly requested.
     if body.rerank is None:
         body.rerank = False
-    result = await _search(request, session, business_id, body)
+    result = await _search(request, session, business_id, body, "voice")
     if call_id is not None and await session.get(Call, call_id) is not None:
         await record_event(session, call_id, "tool.search_knowledge_base",
                            {"query": body.query, "top": [p.heading for p in result.passages[:3]]})

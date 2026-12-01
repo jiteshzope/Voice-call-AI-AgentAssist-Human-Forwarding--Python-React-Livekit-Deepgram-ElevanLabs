@@ -33,6 +33,7 @@ from app.services.handoff import HandoffService, call_end_hook
 from app.services.livekit_service import RoomService
 from app.telemetry import configure as configure_telemetry
 from app.telemetry import instrument as otel
+from app.telemetry.runtime import heartbeats, monitor_event_loop
 
 logger = logging.getLogger("voiceai")
 
@@ -42,9 +43,11 @@ async def _sweep_deadlines(app: FastAPI) -> None:
     while True:
         try:
             await HandoffService(app.state).sweep_expired()
+            heartbeats.beat("deadline_sweeper")
         except asyncio.CancelledError:
             raise
         except Exception:
+            heartbeats.failed("deadline_sweeper")
             logger.exception("Deadline sweeper iteration failed")
         await asyncio.sleep(1)
 
@@ -52,13 +55,16 @@ async def _sweep_deadlines(app: FastAPI) -> None:
 async def _reap_stale_calls(app: FastAPI) -> None:
     """Periodically ends calls that outlived their maximum duration or lost their Redis state (one process at a
     time, via a Redis lock)."""
+    heartbeats.started("call_reaper")
     while True:
         await asyncio.sleep(app.state.settings.call_reaper_interval_s)
         try:
             await reap_stale_calls(app.state)
+            heartbeats.beat("call_reaper")
         except asyncio.CancelledError:
             raise
         except Exception:
+            heartbeats.failed("call_reaper")
             logger.exception("Stale-call reaper iteration failed")
 
 
@@ -92,6 +98,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             subscriber,
             asyncio.create_task(_sweep_deadlines(app)),
             asyncio.create_task(_reap_stale_calls(app)),
+            asyncio.create_task(monitor_event_loop()),
         ]
         logger.info("FastAPI process %s started", app.state.process_id)
         try:
@@ -101,6 +108,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 task.cancel()
                 with suppress(asyncio.CancelledError):
                     await task
+            for name in ("deadline_sweeper", "call_reaper", "realtime_subscriber"):
+                heartbeats.stopped(name)
             await app.state.redis.aclose()
             await app.state.engine.dispose()
 
