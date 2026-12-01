@@ -1,7 +1,8 @@
 """Library instrumentation: FastAPI, SQLAlchemy, Redis, Celery, httpx, botocore.
 
 Each helper is idempotent and swallows its own failures: a broken instrumentation must never stop a service.
-Engines are instrumented explicitly (the global `create_engine` patch only catches functions imported after it)."""
+SQLAlchemy engines are instrumented one by one (`instrument_engine`): the package's global instrumentor refuses
+SQLAlchemy 2.1 and logs an ERROR at every start. Every process that creates an engine must call it."""
 
 from __future__ import annotations
 
@@ -14,7 +15,6 @@ from opentelemetry.instrumentation.celery import CeleryInstrumentor
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
 from opentelemetry.instrumentation.redis import RedisInstrumentor
-from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
 from opentelemetry.instrumentation.sqlalchemy import __version__ as _sqlalchemy_instr_version
 from opentelemetry.instrumentation.sqlalchemy.engine import EngineTracer
 from opentelemetry.metrics import get_meter
@@ -35,12 +35,10 @@ def _once(instrumentor, **kwargs: Any) -> None:
 
 
 def instrument_process() -> None:
-    """Patches shared by every process: Redis (commands sanitised), httpx (voice → api, OpenAI), S3 via botocore.
-    SQLAlchemy is global for engines created from now on; existing engines use `instrument_engine`."""
+    """Patches shared by every process: Redis (commands sanitised), httpx (voice → api, OpenAI), S3 via botocore."""
     _once(RedisInstrumentor())
     _once(HTTPXClientInstrumentor())
     _once(BotocoreInstrumentor())
-    _once(SQLAlchemyInstrumentor(), enable_commenter=False)
 
 
 def instrument_celery() -> None:

@@ -3,7 +3,9 @@
 The first line is not recording it at all (no transcripts, phone numbers or document text in attributes; LiveKit's
 provider runs with `allow_pii=False`). This processor catches what instrumentations add on their own: query
 strings (`/ws?ticket=…`), `lk.pii.*` attributes, GenAI message payloads, anything whose key looks like a credential.
-Alloy applies the same rules once more on the way to Grafana Cloud.
+Free text (log bodies, exception messages and tracebacks, span status) is scrubbed too: a database error repeats the
+statement's parameters and Postgres' `DETAIL: Key (email)=(…)`, i.e. a caller's data, whatever the attribute is called.
+Alloy applies the key rules once more on the way to Grafana Cloud.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from urllib.parse import urlsplit, urlunsplit
 from opentelemetry.context import Context
 from opentelemetry.sdk._logs import LogRecordProcessor
 from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor
+from opentelemetry.trace import Status
 
 REDACTED = "[redacted]"
 
@@ -33,11 +36,43 @@ DROP_KEYS = frozenset(
         "http.response.header.set-cookie",
     }
 )
-# Keys that may legitimately exist but whose values are a credential or personal data.
-SECRET_KEY = re.compile(r"(?i)(authorization|password|passwd|secret|token|api[_-]?key|cookie|credential|phone)")
+# Keys whose values are a credential or personal data. "token" only counts as the last word of a key
+# (`x_internal_token`, `http.request.header.x-internal-token`): `gen_ai.usage.input_tokens` and `gen_ai.token.type` are
+# counts and labels. infra/alloy/config.alloy uses the same expression; a label deleted there would merge series.
+SECRET_KEY = re.compile(
+    r"(?i)(authorization|password|passwd|secret|api[_-]?key|cookie|credential|(^|[._-])phone|(^|[._-])token$)"
+)
 # URL-valued attributes: the query string is removed, the rest stays.
 URL_KEYS = frozenset({"url.full", "http.url", "http.target", "http.request.url", "server.address.url"})
 MAX_VALUE_LENGTH = 2048
+# Tracebacks are worth more than other long values; this keeps the innermost frames (the end of the text).
+TEXT_KEYS = frozenset({"exception.message", "exception.stacktrace"})
+MAX_STACKTRACE_LENGTH = 16_384
+
+# Order matters: whole structures (parameter lists, DETAIL values, URLs) before the patterns inside them.
+_SCRUBBERS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\[parameters: .*?\](?=\s*(?:\n|$|\(Background))", re.S), f"[parameters: {REDACTED}]"),
+    (re.compile(r"(Key \([^\n]*?\)=)\([^\n]*?\)(?= (?:already exists|is not present|is still referenced|conflicts))"),
+     rf"\1({REDACTED})"),
+    (re.compile(r"(conflicts with existing key \([^\n]*?\)=)\([^\n]*\)"), rf"\1({REDACTED})"),
+    (re.compile(r"(Failing row contains )\([^\n]*\)"), rf"\1({REDACTED})"),
+    (re.compile(r"(://)[^\s/@:]+:[^\s/@]+@"), rf"\1{REDACTED}@"),
+    (re.compile(r"(\b(?:https?|wss?)://[^\s?#\"'<>]+)\?[^\s\"'<>]*"), r"\1"),  # query strings
+    (re.compile(r"\beyJ[\w-]{8,}\.[\w-]+\.[\w-]*"), REDACTED),  # JWT (access, LiveKit and webhook tokens)
+    (re.compile(r"(?i)\b(bearer|basic)\s+[\w.~+/=-]{8,}"), rf"\1 {REDACTED}"),
+    (re.compile(r"\b(?:sk-|glc_|glsa_|AKIA)[\w=-]{8,}"), REDACTED),
+    (re.compile(r"(?i)\b(ticket|access_token|token|api[_-]?key|password|passwd|secret)=[^\s&'\")]+"),
+     rf"\1={REDACTED}"),
+    (re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]*\w"), "[email]"),
+    (re.compile(r"\+\d[\d ()/-]{6,}\d"), "[phone]"),
+)
+
+
+def scrub_text(text: str) -> str:
+    """Remove personal data and credentials from free text, keeping the message readable."""
+    for pattern, replacement in _SCRUBBERS:
+        text = pattern.sub(replacement, text)
+    return text
 
 
 def strip_query(url: str) -> str:
@@ -70,12 +105,24 @@ def redact_attributes(attributes: Mapping[str, Any] | None) -> dict[str, Any] | 
             out[key] = REDACTED
             changed = True
             continue
+        if key in TEXT_KEYS and isinstance(value, str):
+            text = scrub_text(value)
+            if len(text) > MAX_STACKTRACE_LENGTH:
+                text = "…" + text[-MAX_STACKTRACE_LENGTH:]
+            changed = changed or text != value
+            out[key] = text
+            continue
         if isinstance(value, str) and len(value) > MAX_VALUE_LENGTH:
             out[key] = value[:MAX_VALUE_LENGTH] + "…"
             changed = True
             continue
         out[key] = value
     return out if changed else None
+
+
+def scrub_strings(attributes: Mapping[str, Any]) -> dict[str, Any]:
+    """Log attributes come from `extra=` and can hold anything: scrub every string value."""
+    return {k: scrub_text(v) if isinstance(v, str) else v for k, v in attributes.items()}
 
 
 class RedactingSpanProcessor(SpanProcessor):
@@ -97,6 +144,11 @@ class RedactingSpanProcessor(SpanProcessor):
                 Event(name=e.name, attributes=redact_attributes(e.attributes) or e.attributes, timestamp=e.timestamp)
                 for e in events
             ]
+        status = span.status
+        if status is not None and status.description:
+            scrubbed = scrub_text(status.description)
+            if scrubbed != status.description:  # e.g. the SQLAlchemy instrumentation stores str(exception) here
+                span._status = Status(status.status_code, scrubbed)  # noqa: SLF001
 
     def shutdown(self) -> None:
         pass
@@ -108,7 +160,13 @@ class RedactingSpanProcessor(SpanProcessor):
 class RedactingLogProcessor(LogRecordProcessor):
     def on_emit(self, log_data) -> None:  # ReadWriteLogRecord in SDK ≥ 1.35, LogData before
         record = getattr(log_data, "log_record", log_data)
-        redacted = redact_attributes(record.attributes)
+        if isinstance(record.body, str):
+            record.body = scrub_text(record.body)
+        original = record.attributes
+        redacted = redact_attributes(original)
+        if original:
+            scrubbed = scrub_strings(redacted if redacted is not None else original)
+            redacted = scrubbed if redacted is not None or scrubbed != dict(original) else None
         if redacted is not None:
             try:
                 record.attributes.clear()

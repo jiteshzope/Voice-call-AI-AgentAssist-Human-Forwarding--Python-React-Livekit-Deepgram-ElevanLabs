@@ -26,7 +26,10 @@ def test_resource_identifies_service_process_and_environment(monkeypatch) -> Non
     attrs = dict(build_resource("voiceai-api", Settings(_env_file=None, app_env="production")).attributes)
     assert attrs["service.name"] == "voiceai-api" and attrs["service.namespace"] == "voiceai"
     assert attrs["service.version"] == "0123456789ab"
-    assert attrs["service.instance.id"] == f"replica-1:{os.getpid()}"  # two uvicorn workers share a replica
+    instance = attrs["service.instance.id"]
+    assert instance.startswith(f"replica-1:{os.getpid()}:")  # two uvicorn workers share a replica
+    again = build_resource("voiceai-api", Settings(_env_file=None)).attributes["service.instance.id"]
+    assert again != instance  # AC-A2: pids repeat after a container restart, the identity must not
     assert attrs["deployment.environment"] == "production" and attrs["cloud.platform"] == "railway"
     local = dict(build_resource("voiceai-api", Settings(_env_file=None, deployment_environment="local")).attributes)
     assert local["deployment.environment"] == "local"
@@ -40,7 +43,7 @@ def test_otlp_headers_follow_the_env_syntax() -> None:
 
 
 def test_seconds_histograms_get_second_buckets() -> None:
-    [view] = metric_views()
+    view = metric_views()[0]
     assert view._instrument_unit == "s" and 0.005 in view._aggregation._boundaries and 1800.0 in view._aggregation._boundaries
 
 

@@ -28,6 +28,7 @@ dependencies = [
     "openai>=1.55",
     "livekit-api>=1.0",
     "livekit-agents[deepgram,openai,elevenlabs,silero]>=1.2",
+    "psutil>=7.0",
     "opentelemetry-sdk>=1.45",
     "opentelemetry-exporter-otlp-proto-http>=1.45",
     "opentelemetry-instrumentation-fastapi>=0.66b2",
