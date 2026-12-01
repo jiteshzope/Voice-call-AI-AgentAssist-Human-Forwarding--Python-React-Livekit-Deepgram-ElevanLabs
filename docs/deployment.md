@@ -103,7 +103,10 @@ voice job still ends the call when the caller leaves during the AI phase, and th
    - `https://<api-domain>/api/health` → `{"status":"ok","database":"ok","redis":"ok",…}`
    - `voice` logs show `registered worker` with `agent_name: egroup-receptionist-prod`
    - `ingestion` logs show `celery@… ready.`; `dispatcher` logs show `Outbox dispatcher started`
-   - every Python service logs `Telemetry enabled: voiceai-<service> -> http://alloy.railway.internal:4318`
+   - every Python service logs `Telemetry enabled: voiceai-<service> -> http://alloy.railway.internal:4318` and, a few
+     seconds later, `Telemetry export working`; the api also reports it as `"telemetry":"ok"` in `/api/health`
+     (`starting` before the first export, `failing` when Alloy does not accept it, `off` without the variable; it never
+     changes the status code)
    - `alloy` logs show `Starting HTTP server … endpoint=[::]:4318` and no `Exporting failed` lines (one at start-up
      while the private network comes up is harmless; it retries)
 3. Copy the api's public URL and regenerate the frontend block with it (the tokens stay the same):
@@ -131,12 +134,17 @@ outage of up to an hour (`RETRY_MAX_ELAPSED`) or an Alloy restart loses nothing 
    **metrics:write, logs:write, traces:write** → *Create* → *Add token* → name it `railway-alloy`, no expiry (or a
    long one you will rotate) → copy the token once → `GRAFANA_CLOUD_API_TOKEN`. Write scopes only: this token can
    push data, never read it.
+   To *query* the stack from outside Grafana (scripts, verification), create a **second** access policy with
+   metrics:read, logs:read, traces:read and keep its token off Railway. Queries also need each data source's URL and user
+   id: portal → your stack → *Details* on the Prometheus, Loki and Tempo tiles.
 4. Re-run `app.scripts.deploy_env` (step 0.3) and paste `.deploy/railway-alloy.env` into the `alloy` service's
    variables. The four Python services' blocks already contain `OTEL_EXPORTER_OTLP_ENDPOINT` and
    `DEPLOYMENT_ENVIRONMENT=production`.
 5. **Dashboards.** In your Grafana Cloud stack: *Dashboards → New → Import → Upload JSON file* for each file in
    `infra/grafana/dashboards/cloud/` and pick the stack's Prometheus, Loki and Tempo data sources when asked
-   (`grafanacloud-<stack>-prom`, `-logs`, `-traces`). The dependency panels need Tempo's span metrics: stack →
+   (`grafanacloud-<stack>-prom`, `-logs`, `-traces`). Re-import them (overwrite) after they change in the repository.
+   The *Environment* selector at the top separates production from other data sent to the same stack. The dependency
+   panels need Tempo's span metrics: stack →
    *Tempo → Configuration → Metrics generator → enable span metrics (and service graphs)*.
 6. **Check.** Grafana → Explore → Tempo → `{ resource.service.namespace = "voiceai" }` lists traces; Loki →
    `{service_namespace="voiceai"}`; Prometheus → `voiceai_calls_started_total`. Start a simulated call and upload a
@@ -147,8 +155,9 @@ delete the old token in the portal. A wrong or expired token shows up in the all
 401` and in the *Service health* dashboard's "Alloy export queue" panel (queue grows, then `send_failed` counts).
 
 What never reaches Grafana: phone numbers, transcripts, audio, document text, tokens, auth headers, WebSocket
-tickets. The services drop them at the source (`backend/app/telemetry/redaction.py`, LiveKit's provider runs
-with `allow_pii=False`) and Alloy deletes the same attribute families once more.
+tickets. The services drop them at the source (`backend/app/telemetry/redaction.py` removes attributes and scrubs free
+text such as database errors; LiveKit's spans run with `allow_pii=False` and its conversation log never sees our logger
+provider) and Alloy deletes the same attribute families once more.
 
 ## 2. Vercel
 1. vercel.com → **Add New…** → **Project** → import the same GitHub repository.
@@ -241,6 +250,7 @@ traces kept), `OTEL_METRIC_EXPORT_INTERVAL_S` (`15`), `OTEL_SERVICE_NAME` (overr
 | A caller or receptionist closed their tab, but the call stays active and the receptionist stays busy | The LiveKit webhook (step 1.3) is not configured or rejected: check the api log for `Rejected LiveKit webhook` |
 | Agent answers, but bookings/handoff fail | voice → api private call failed: check `INTERNAL_API_BASE_URL`, `INTERNAL_API_TOKEN`, and that the API service is named `api` |
 | First call after a voice deploy logs `eot prediction timed out` once | cold turn detector; the turn is still committed and later calls are unaffected |
+| `/api/health` says `telemetry: failing`, or a service logs `Telemetry export failing` | that process cannot reach Alloy: is the service named `alloy`, deployed and not sleeping? (The app keeps working.) |
 | A service logs `Telemetry disabled` | `OTEL_EXPORTER_OTLP_ENDPOINT` missing from that service's variables |
 | Nothing arrives in Grafana Cloud, alloy logs `Exporting failed … 401` | wrong `GRAFANA_CLOUD_INSTANCE_ID` / `GRAFANA_CLOUD_API_TOKEN`, or the token lacks the write scopes (§1.5) |
 | alloy logs `Exporting failed … no such host` / `connection refused` | `GRAFANA_CLOUD_OTLP_ENDPOINT` wrong; it must end in `/otlp` and start with `https://otlp-gateway-` |
@@ -256,7 +266,7 @@ traces kept), `OTEL_METRIC_EXPORT_INTERVAL_S` (`15`), `OTEL_SERVICE_NAME` (overr
   3.8–4.4 s median speech-end → reply.
 - Measured memory (idle): api ≈270 MB, dispatcher ≈70 MB, ingestion ≈150 MB, voice ≈640 MB. The image is ≈1.2 GB.
   Alloy idles around 150 MB and is capped at `ALLOY_MEMORY_LIMIT_MIB` for buffered telemetry.
-- Telemetry identity: `service.instance.id` is `<replica>:<pid>`, so each uvicorn worker, Celery child and LiveKit
+- Telemetry identity: `service.instance.id` is `<replica>:<pid>:<random>`, so each uvicorn worker, Celery child and LiveKit
   job process reports its own series. Voice job processes are per call, so the metric series count grows with the
   number of calls (they stop being "active" a few minutes after the call); fine at this project's scale, and
   something to aggregate in Alloy before it matters.
