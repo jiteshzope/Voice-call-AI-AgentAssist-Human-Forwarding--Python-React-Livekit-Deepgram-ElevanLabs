@@ -86,7 +86,8 @@ def build_blocks(
         },
         "railway-voice": voice,
         "railway-ingestion": {**database, **s3, **openai, "EMBEDDING_PROVIDER": "openai", **telemetry},
-        "railway-dispatcher": {**database, **telemetry},
+        # The dispatcher purges S3 objects of deleted documents (document.purge_s3 outbox events), so it needs S3 too.
+        "railway-dispatcher": {**database, **s3, **telemetry},
         # The Alloy collector (infra/alloy): Grafana Cloud OTLP gateway + basic-auth credentials; see
         # docs/deployment.md §1.5 for where to get them.
         "railway-alloy": {

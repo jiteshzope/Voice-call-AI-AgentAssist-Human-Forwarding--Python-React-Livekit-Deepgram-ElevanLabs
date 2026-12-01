@@ -61,8 +61,10 @@ def test_deploy_env_blocks_give_each_service_what_it_checks_and_uses() -> None:
     assert voice["AGENT_NAME"] == api["AGENT_NAME"] != "egroup-receptionist"
     assert api["CORS_ORIGINS"] == "https://app.vercel.app" and api["DB_POOLER_MODE"] == "transaction"
     assert voice["INTERNAL_API_BASE_URL"] == "http://${{api.RAILWAY_PRIVATE_DOMAIN}}:8000" and api["PORT"] == "8000"
+    # The dispatcher deletes the S3 objects of removed documents, so it carries the S3 credentials (and no API keys).
     assert set(blocks["railway-dispatcher"]) == {
         "DATABASE_URL", "DB_POOLER_MODE", "REDIS_URL", "OTEL_EXPORTER_OTLP_ENDPOINT", "DEPLOYMENT_ENVIRONMENT",
+        "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_REGION", "S3_BUCKET_NAME", "S3_KEY_PREFIX",
     }
     # AC-T8: every Python service sends OTLP to the private Alloy service; Alloy alone holds the Grafana Cloud keys.
     for name in ("railway-api", "railway-voice", "railway-ingestion", "railway-dispatcher"):

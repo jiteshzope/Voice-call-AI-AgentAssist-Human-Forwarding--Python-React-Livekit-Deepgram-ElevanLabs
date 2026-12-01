@@ -4,7 +4,7 @@
 Vercel (React SPA)  ──HTTPS/WSS──►  Railway  api         FastAPI (public domain, 2 uvicorn workers)
                                              voice       LiveKit Agents worker → LiveKit Cloud
                                              ingestion   Celery worker (documents → S3 → embeddings)
-                                             dispatcher  outbox → Celery
+                                             dispatcher  outbox → Celery, S3 purge of deleted documents
                                              Redis       presence, pub/sub, Celery broker
                                              alloy       OpenTelemetry collector (+ volume) ──HTTPS──► Grafana Cloud
                                     Neon Postgres + pgvector · AWS S3 · LiveKit Cloud · Deepgram · ElevenLabs · OpenAI
@@ -205,8 +205,8 @@ uses. Only the api checks `JWT_SECRET` and `CORS_ORIGINS`; the voice worker chec
 | `INTERNAL_API_TOKEN` | ✓ | ✓ | | | generated, same value on both |
 | `INTERNAL_API_BASE_URL` | | ✓ | | | `http://${{api.RAILWAY_PRIVATE_DOMAIN}}:8000` (private network) |
 | `CORS_ORIGINS` | ✓ | | | | `https://<name>.vercel.app` (comma-separated list, never `*`) |
-| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_REGION` / `S3_BUCKET_NAME` | ✓ | | ✓ | | from `secrets.txt` |
-| `S3_KEY_PREFIX` | ✓ | | ✓ | | `documents/prod/` |
+| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_REGION` / `S3_BUCKET_NAME` | ✓ | | ✓ | ✓ | from `secrets.txt` (dispatcher: deletes the files of removed documents) |
+| `S3_KEY_PREFIX` | ✓ | | ✓ | ✓ | `documents/prod/` |
 | `LIVEKIT_URL` / `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET` | ✓ | ✓ | | | from `secrets.txt` |
 | `AGENT_NAME` | ✓ | ✓ | | | `egroup-receptionist-prod` (must match on both) |
 | `OPENAI_API_KEY` | ✓ | ✓ | ✓ | | embeddings (api, ingestion), voice LLM |
@@ -236,6 +236,7 @@ traces kept), `OTEL_METRIC_EXPORT_INTERVAL_S` (`15`), `OTEL_SERVICE_NAME` (overr
 | Browser console shows CORS errors | `CORS_ORIGINS` must equal the Vercel origin exactly (scheme, no trailing slash) |
 | Pages load, but realtime status never updates | `VITE_WS_BASE_URL` must be `wss://<api-domain>`; redeploy Vercel after changing it |
 | Upload stays at "uploaded" | `dispatcher` or `ingestion` is not running, or the services use different Redis instances |
+| Deleted documents' files stay in S3, dispatcher logs `Dispatch of outbox … failed` | the dispatcher lacks the `AWS_*` / `S3_BUCKET_NAME` variables |
 | Live call connects, but nobody answers | `AGENT_NAME` differs between api and voice, or `voice` has no `registered worker` log line |
 | A caller or receptionist closed their tab, but the call stays active and the receptionist stays busy | The LiveKit webhook (step 1.3) is not configured or rejected: check the api log for `Rejected LiveKit webhook` |
 | Agent answers, but bookings/handoff fail | voice → api private call failed: check `INTERNAL_API_BASE_URL`, `INTERNAL_API_TOKEN`, and that the API service is named `api` |
