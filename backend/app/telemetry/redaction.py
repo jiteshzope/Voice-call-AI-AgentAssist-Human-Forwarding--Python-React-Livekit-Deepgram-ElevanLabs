@@ -22,8 +22,11 @@ from opentelemetry.trace import Status
 
 REDACTED = "[redacted]"
 
-# Attribute keys dropped outright. "data." is Celery's task-trace log extra (args, kwargs, return value).
-DROP_PREFIXES = ("lk.pii.", "enduser.", "user.", "gen_ai.input.", "gen_ai.output.", "gen_ai.tool.call.", "data.")
+# Attribute keys dropped outright. "data." is Celery's task-trace log extra (args, kwargs, return value), "chat_item."
+# LiveKit's conversation records.
+DROP_PREFIXES = (
+    "lk.pii.", "enduser.", "user.", "gen_ai.input.", "gen_ai.output.", "gen_ai.tool.call.", "data.", "chat_item.",
+)
 DROP_KEYS = frozenset(
     {
         "gen_ai.system_instructions",

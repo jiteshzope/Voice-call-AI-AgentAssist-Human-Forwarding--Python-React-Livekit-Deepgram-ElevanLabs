@@ -72,6 +72,13 @@ otelcol.processor.attributes "redact" {
     pattern = "^gen_ai\\.(input|output|prompt|completion|system_instructions|tool\\.call\\.(arguments|result)).*"
     action  = "delete"
   }
+  // LiveKit's conversation log records (one per turn). The services keep them away from this pipeline; never let them
+  // through if that ever changes.
+  action {
+    key     = "chat_item"
+    pattern = "^chat_item\\..*"
+    action  = "delete"
+  }
   action {
     key     = "enduser"
     pattern = "^(enduser|user)\\..*"

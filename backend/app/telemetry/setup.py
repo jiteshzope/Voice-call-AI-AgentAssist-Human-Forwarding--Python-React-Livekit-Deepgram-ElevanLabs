@@ -21,7 +21,6 @@ from urllib.parse import unquote
 
 from opentelemetry import metrics as metrics_api
 from opentelemetry import trace as trace_api
-from opentelemetry._logs import set_logger_provider
 from opentelemetry.instrumentation.logging.handler import LoggingHandler
 from opentelemetry.sdk._logs import LoggerProvider
 from opentelemetry.sdk._logs.export import BatchLogRecordProcessor, LogExporter
@@ -191,7 +190,9 @@ def _build(
             log_exporter, schedule_delay_millis=BATCH_DELAY_MS, export_timeout_millis=int(EXPORT_TIMEOUT_S * 1000)
         )
     )
-    set_logger_provider(logger_provider)
+    # Deliberately not installed as the global logger provider: only the handler below may write to it. LiveKit adopts
+    # a global provider and emits the whole conversation through it (scope `chat_history`, one record per turn) when a
+    # session ends, whatever allow_pii says. Without one it creates its own, which only LiveKit Cloud receives.
     handler = LoggingHandler(level=logging.INFO, logger_provider=logger_provider, log_code_attributes=True)
     handler.addFilter(_not_telemetry_internals)
     logging.getLogger().addHandler(handler)

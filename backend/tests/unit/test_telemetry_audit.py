@@ -110,6 +110,21 @@ def test_log_records_and_span_errors_are_scrubbed(telemetry) -> None:
     assert "ValueError" in record.attributes["exception.stacktrace"]
 
 
+def test_conversations_written_to_the_global_logger_provider_are_not_exported(telemetry) -> None:
+    """LiveKit emits every turn of a call as an OpenTelemetry log record through the global logger provider when the
+    session ends. Ours must not be reachable that way, or transcripts end up in Loki."""
+    from livekit.agents.telemetry import traces as livekit_traces
+    from opentelemetry._logs import LogRecord, get_logger_provider
+
+    provider = livekit_traces._cloud.logger_provider or get_logger_provider()  # exactly how LiveKit picks it
+    assert provider is not telemetry.state.logger_provider
+    provider.get_logger("chat_history").emit(
+        LogRecord(body="chat item", attributes={"chat_item.message.content": "my name is Erika Muster"})
+    )
+    assert not [r for r in telemetry.log_records() if r.body == "chat item"]
+    assert redact_attributes({"chat_item.message.content": "x", "chat_item.role": "user"}) == {}
+
+
 def test_long_tracebacks_keep_the_innermost_frames() -> None:
     text = "outermost\n" + "x" * 40_000 + "\ninnermost: the cause"
     out = redact_attributes({"exception.stacktrace": text})["exception.stacktrace"]
