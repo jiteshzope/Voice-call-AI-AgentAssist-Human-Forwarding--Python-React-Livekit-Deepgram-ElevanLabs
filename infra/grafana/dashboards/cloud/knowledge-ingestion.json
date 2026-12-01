@@ -41,7 +41,34 @@
   "to": "now"
  },
  "templating": {
-  "list": []
+  "list": [
+   {
+    "name": "env",
+    "label": "Environment",
+    "type": "query",
+    "datasource": {
+     "type": "prometheus",
+     "uid": "${DS_PROMETHEUS}"
+    },
+    "query": {
+     "query": "label_values(target_info{job=~\"voiceai/.*\"}, deployment_environment)",
+     "refId": "env"
+    },
+    "definition": "label_values(target_info{job=~\"voiceai/.*\"}, deployment_environment)",
+    "refresh": 2,
+    "sort": 1,
+    "multi": false,
+    "includeAll": true,
+    "allValue": ".*",
+    "current": {
+     "selected": true,
+     "text": "All",
+     "value": "$__all"
+    },
+    "options": [],
+    "hide": 0
+   }
+  ]
  },
  "annotations": {
   "list": []
@@ -88,7 +115,9 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "max(voiceai_outbox_pending)",
+     "expr": "sum (max by (deployment_environment) (voiceai_outbox_pending{deployment_environment=~\"$env\"}))",
+     "instant": true,
+     "range": false,
      "datasource": {
       "type": "prometheus",
       "uid": "${DS_PROMETHEUS}"
@@ -151,7 +180,9 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "max(voiceai_outbox_oldest_pending_age_seconds)",
+     "expr": "sum (max by (deployment_environment) (voiceai_outbox_oldest_pending_age_seconds{deployment_environment=~\"$env\"}))",
+     "instant": true,
+     "range": false,
      "datasource": {
       "type": "prometheus",
       "uid": "${DS_PROMETHEUS}"
@@ -214,7 +245,9 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "histogram_quantile(0.95, sum by (le) (rate(voiceai_ingestion_queue_wait_seconds_bucket[$__rate_interval])))",
+     "expr": "histogram_quantile(0.95, sum by (le) (((max_over_time(voiceai_ingestion_queue_wait_seconds_bucket{deployment_environment=~\"$env\"}[$__range]) - (voiceai_ingestion_queue_wait_seconds_bucket{deployment_environment=~\"$env\"} offset $__range)) or max_over_time(voiceai_ingestion_queue_wait_seconds_bucket{deployment_environment=~\"$env\"}[$__range]))))",
+     "instant": true,
+     "range": false,
      "datasource": {
       "type": "prometheus",
       "uid": "${DS_PROMETHEUS}"
@@ -277,7 +310,9 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "sum(increase(voiceai_ingestion_jobs_total{result=\"ready\"}[$__range])) or vector(0)",
+     "expr": "sum(((max_over_time(voiceai_ingestion_jobs_total{result=\"ready\", deployment_environment=~\"$env\"}[$__range]) - (voiceai_ingestion_jobs_total{result=\"ready\", deployment_environment=~\"$env\"} offset $__range)) or max_over_time(voiceai_ingestion_jobs_total{result=\"ready\", deployment_environment=~\"$env\"}[$__range]))) or vector(0)",
+     "instant": true,
+     "range": false,
      "datasource": {
       "type": "prometheus",
       "uid": "${DS_PROMETHEUS}"
@@ -332,7 +367,9 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "sum(increase(voiceai_ingestion_jobs_total{result=~\"failed|crashed|stuck\"}[$__range])) or vector(0)",
+     "expr": "sum(((max_over_time(voiceai_ingestion_jobs_total{result=~\"failed|crashed|stuck\", deployment_environment=~\"$env\"}[$__range]) - (voiceai_ingestion_jobs_total{result=~\"failed|crashed|stuck\", deployment_environment=~\"$env\"} offset $__range)) or max_over_time(voiceai_ingestion_jobs_total{result=~\"failed|crashed|stuck\", deployment_environment=~\"$env\"}[$__range]))) or vector(0)",
+     "instant": true,
+     "range": false,
      "datasource": {
       "type": "prometheus",
       "uid": "${DS_PROMETHEUS}"
@@ -391,7 +428,9 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "sum(histogram_quantile(0.95, sum by (le, stage) (rate(voiceai_ingestion_stage_duration_seconds_bucket[$__rate_interval])))) + histogram_quantile(0.95, sum by (le) (rate(voiceai_outbox_wait_seconds_bucket[$__rate_interval]))) + histogram_quantile(0.95, sum by (le) (rate(voiceai_ingestion_queue_wait_seconds_bucket[$__rate_interval])))",
+     "expr": "sum(histogram_quantile(0.95, sum by (le, stage) (((max_over_time(voiceai_ingestion_stage_duration_seconds_bucket{deployment_environment=~\"$env\"}[$__range]) - (voiceai_ingestion_stage_duration_seconds_bucket{deployment_environment=~\"$env\"} offset $__range)) or max_over_time(voiceai_ingestion_stage_duration_seconds_bucket{deployment_environment=~\"$env\"}[$__range]))))) + histogram_quantile(0.95, sum by (le) (((max_over_time(voiceai_outbox_wait_seconds_bucket{event_type=\"document.ingest\", deployment_environment=~\"$env\"}[$__range]) - (voiceai_outbox_wait_seconds_bucket{event_type=\"document.ingest\", deployment_environment=~\"$env\"} offset $__range)) or max_over_time(voiceai_outbox_wait_seconds_bucket{event_type=\"document.ingest\", deployment_environment=~\"$env\"}[$__range])))) + histogram_quantile(0.95, sum by (le) (((max_over_time(voiceai_ingestion_queue_wait_seconds_bucket{deployment_environment=~\"$env\"}[$__range]) - (voiceai_ingestion_queue_wait_seconds_bucket{deployment_environment=~\"$env\"} offset $__range)) or max_over_time(voiceai_ingestion_queue_wait_seconds_bucket{deployment_environment=~\"$env\"}[$__range]))))",
+     "instant": true,
+     "range": false,
      "datasource": {
       "type": "prometheus",
       "uid": "${DS_PROMETHEUS}"
@@ -444,9 +483,9 @@
    "id": 7
   },
   {
-   "type": "timeseries",
-   "title": "Where a document waits (p95)",
-   "description": "outbox wait = row written by the API \u2192 picked up by the dispatcher; queue wait = Celery publish \u2192 worker start. Both should be around a second. Spikes in one of them name the culprit.",
+   "type": "stat",
+   "title": "Tasks waiting in Celery",
+   "description": "Length of the ingestion queue in Redis. Growing while nothing becomes ready = the ingestion worker is down or stuck.",
    "datasource": {
     "type": "prometheus",
     "uid": "${DS_PROMETHEUS}"
@@ -454,7 +493,374 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "histogram_quantile(0.95, sum by (le, event_type) (rate(voiceai_outbox_wait_seconds_bucket[$__rate_interval])))",
+     "expr": "sum (max by (deployment_environment) (voiceai_ingestion_queue_depth{deployment_environment=~\"$env\"}))",
+     "instant": true,
+     "range": false,
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       },
+       {
+        "color": "orange",
+        "value": 5
+       },
+       {
+        "color": "red",
+        "value": 20
+       }
+      ]
+     },
+     "decimals": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "auto",
+    "justifyMode": "auto"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 5,
+    "w": 4,
+    "h": 4
+   },
+   "id": 8
+  },
+  {
+   "type": "stat",
+   "title": "Outbox rows given up",
+   "description": "Rows with status failed (10 attempts used up): a document that will never be processed or files left in S3. Needs a human; stays until the row is fixed or deleted.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_PROMETHEUS}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum (max by (deployment_environment) (voiceai_outbox_failed{deployment_environment=~\"$env\"}))",
+     "instant": true,
+     "range": false,
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       },
+       {
+        "color": "red",
+        "value": 1
+       }
+      ]
+     },
+     "decimals": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "auto",
+    "justifyMode": "auto"
+   },
+   "gridPos": {
+    "x": 4,
+    "y": 5,
+    "w": 4,
+    "h": 4
+   },
+   "id": 9
+  },
+  {
+   "type": "stat",
+   "title": "Uploads that failed",
+   "description": "Accepted files that could not be stored (S3 or database error).",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_PROMETHEUS}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum(((max_over_time(voiceai_documents_uploads_total{outcome=~\".*_failed\", deployment_environment=~\"$env\"}[$__range]) - (voiceai_documents_uploads_total{outcome=~\".*_failed\", deployment_environment=~\"$env\"} offset $__range)) or max_over_time(voiceai_documents_uploads_total{outcome=~\".*_failed\", deployment_environment=~\"$env\"}[$__range]))) or vector(0)",
+     "instant": true,
+     "range": false,
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       },
+       {
+        "color": "red",
+        "value": 1
+       }
+      ]
+     },
+     "decimals": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "auto",
+    "justifyMode": "auto"
+   },
+   "gridPos": {
+    "x": 8,
+    "y": 5,
+    "w": 4,
+    "h": 4
+   },
+   "id": 10
+  },
+  {
+   "type": "stat",
+   "title": "Uploads rejected",
+   "description": "Wrong type or too large: many of them suggest the UI should explain the limits.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_PROMETHEUS}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum(((max_over_time(voiceai_documents_uploads_total{outcome=~\"rejected_.*\", deployment_environment=~\"$env\"}[$__range]) - (voiceai_documents_uploads_total{outcome=~\"rejected_.*\", deployment_environment=~\"$env\"} offset $__range)) or max_over_time(voiceai_documents_uploads_total{outcome=~\"rejected_.*\", deployment_environment=~\"$env\"}[$__range]))) or vector(0)",
+     "instant": true,
+     "range": false,
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "blue",
+        "value": null
+       }
+      ]
+     },
+     "decimals": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "auto",
+    "justifyMode": "auto"
+   },
+   "gridPos": {
+    "x": 12,
+    "y": 5,
+    "w": 4,
+    "h": 4
+   },
+   "id": 11
+  },
+  {
+   "type": "stat",
+   "title": "Documents deleted",
+   "description": "Deleted by their owners; the dispatcher purges the files (event document.purge_s3).",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_PROMETHEUS}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum(((max_over_time(voiceai_documents_deleted_total{deployment_environment=~\"$env\"}[$__range]) - (voiceai_documents_deleted_total{deployment_environment=~\"$env\"} offset $__range)) or max_over_time(voiceai_documents_deleted_total{deployment_environment=~\"$env\"}[$__range]))) or vector(0)",
+     "instant": true,
+     "range": false,
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "blue",
+        "value": null
+       }
+      ]
+     },
+     "decimals": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "auto",
+    "justifyMode": "auto"
+   },
+   "gridPos": {
+    "x": 16,
+    "y": 5,
+    "w": 4,
+    "h": 4
+   },
+   "id": 12
+  },
+  {
+   "type": "stat",
+   "title": "Searches that found nothing",
+   "description": "Share of knowledge searches without a single passage: questions the documents do not answer.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_PROMETHEUS}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "(sum(((max_over_time(voiceai_rag_searches_total{outcome=\"empty\", deployment_environment=~\"$env\"}[$__range]) - (voiceai_rag_searches_total{outcome=\"empty\", deployment_environment=~\"$env\"} offset $__range)) or max_over_time(voiceai_rag_searches_total{outcome=\"empty\", deployment_environment=~\"$env\"}[$__range]))) or vector(0)) / sum(((max_over_time(voiceai_rag_searches_total{deployment_environment=~\"$env\"}[$__range]) - (voiceai_rag_searches_total{deployment_environment=~\"$env\"} offset $__range)) or max_over_time(voiceai_rag_searches_total{deployment_environment=~\"$env\"}[$__range])))",
+     "instant": true,
+     "range": false,
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percentunit",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       },
+       {
+        "color": "orange",
+        "value": 0.2
+       },
+       {
+        "color": "red",
+        "value": 0.5
+       }
+      ]
+     },
+     "decimals": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "auto",
+    "justifyMode": "auto"
+   },
+   "gridPos": {
+    "x": 20,
+    "y": 5,
+    "w": 4,
+    "h": 4
+   },
+   "id": 13
+  },
+  {
+   "type": "timeseries",
+   "title": "Where a document waits (p95)",
+   "description": "outbox wait = row written by the API \u2192 picked up by the dispatcher; queue wait = Celery publish \u2192 worker start. Both should be around a second. Spikes in one of them name the culprit.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_PROMETHEUS}"
+   },
+   "interval": "1m",
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "histogram_quantile(0.95, sum by (le, event_type) (((max_over_time(voiceai_outbox_wait_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_outbox_wait_seconds_bucket{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_outbox_wait_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]))))",
      "legendFormat": "outbox {{event_type}}",
      "datasource": {
       "type": "prometheus",
@@ -463,7 +869,7 @@
     },
     {
      "refId": "B",
-     "expr": "histogram_quantile(0.95, sum by (le) (rate(voiceai_ingestion_queue_wait_seconds_bucket[$__rate_interval])))",
+     "expr": "histogram_quantile(0.95, sum by (le) (((max_over_time(voiceai_ingestion_queue_wait_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_ingestion_queue_wait_seconds_bucket{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_ingestion_queue_wait_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]))))",
      "legendFormat": "celery queue",
      "datasource": {
       "type": "prometheus",
@@ -478,7 +884,8 @@
       "drawStyle": "line",
       "lineWidth": 1,
       "fillOpacity": 8,
-      "showPoints": "never",
+      "showPoints": "auto",
+      "pointSize": 6,
       "spanNulls": false,
       "stacking": {
        "mode": "none",
@@ -502,11 +909,11 @@
    },
    "gridPos": {
     "x": 0,
-    "y": 5,
+    "y": 9,
     "w": 12,
     "h": 8
    },
-   "id": 8
+   "id": 14
   },
   {
    "type": "timeseries",
@@ -516,10 +923,11 @@
     "type": "prometheus",
     "uid": "${DS_PROMETHEUS}"
    },
+   "interval": "1m",
    "targets": [
     {
      "refId": "A",
-     "expr": "histogram_quantile(0.95, sum by (le, stage) (rate(voiceai_ingestion_stage_duration_seconds_bucket[$__rate_interval])))",
+     "expr": "histogram_quantile(0.95, sum by (le, stage) (((max_over_time(voiceai_ingestion_stage_duration_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_ingestion_stage_duration_seconds_bucket{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_ingestion_stage_duration_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]))))",
      "legendFormat": "{{stage}}",
      "datasource": {
       "type": "prometheus",
@@ -534,7 +942,8 @@
       "drawStyle": "line",
       "lineWidth": 1,
       "fillOpacity": 8,
-      "showPoints": "never",
+      "showPoints": "auto",
+      "pointSize": 6,
       "spanNulls": false,
       "stacking": {
        "mode": "none",
@@ -558,11 +967,11 @@
    },
    "gridPos": {
     "x": 12,
-    "y": 5,
+    "y": 9,
     "w": 12,
     "h": 8
    },
-   "id": 9
+   "id": 15
   },
   {
    "type": "timeseries",
@@ -572,10 +981,11 @@
     "type": "prometheus",
     "uid": "${DS_PROMETHEUS}"
    },
+   "interval": "1m",
    "targets": [
     {
      "refId": "A",
-     "expr": "sum by (event_type, result) (increase(voiceai_outbox_dispatched_total[$__interval]))",
+     "expr": "sum by (event_type, result) (((max_over_time(voiceai_outbox_dispatched_total{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_outbox_dispatched_total{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_outbox_dispatched_total{deployment_environment=~\"$env\"}[$__interval])))",
      "legendFormat": "{{event_type}} {{result}}",
      "datasource": {
       "type": "prometheus",
@@ -590,7 +1000,8 @@
       "drawStyle": "bars",
       "lineWidth": 1,
       "fillOpacity": 25,
-      "showPoints": "never",
+      "showPoints": "auto",
+      "pointSize": 6,
       "spanNulls": false,
       "stacking": {
        "mode": "normal",
@@ -614,11 +1025,11 @@
    },
    "gridPos": {
     "x": 0,
-    "y": 13,
+    "y": 17,
     "w": 12,
     "h": 8
    },
-   "id": 10
+   "id": 16
   },
   {
    "type": "timeseries",
@@ -628,10 +1039,11 @@
     "type": "prometheus",
     "uid": "${DS_PROMETHEUS}"
    },
+   "interval": "1m",
    "targets": [
     {
      "refId": "A",
-     "expr": "sum by (result) (increase(voiceai_ingestion_jobs_total[$__interval]))",
+     "expr": "sum by (result) (((max_over_time(voiceai_ingestion_jobs_total{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_ingestion_jobs_total{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_ingestion_jobs_total{deployment_environment=~\"$env\"}[$__interval])))",
      "legendFormat": "{{result}}",
      "datasource": {
       "type": "prometheus",
@@ -646,7 +1058,8 @@
       "drawStyle": "bars",
       "lineWidth": 1,
       "fillOpacity": 25,
-      "showPoints": "never",
+      "showPoints": "auto",
+      "pointSize": 6,
       "spanNulls": false,
       "stacking": {
        "mode": "normal",
@@ -670,11 +1083,11 @@
    },
    "gridPos": {
     "x": 12,
-    "y": 13,
+    "y": 17,
     "w": 12,
     "h": 8
    },
-   "id": 11
+   "id": 17
   },
   {
    "type": "timeseries",
@@ -684,10 +1097,11 @@
     "type": "prometheus",
     "uid": "${DS_PROMETHEUS}"
    },
+   "interval": "1m",
    "targets": [
     {
      "refId": "A",
-     "expr": "sum(increase(voiceai_ingestion_chunks_sum[$__interval])) / sum(increase(voiceai_ingestion_chunks_count[$__interval]))",
+     "expr": "sum(((max_over_time(voiceai_ingestion_chunks_sum{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_ingestion_chunks_sum{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_ingestion_chunks_sum{deployment_environment=~\"$env\"}[$__interval]))) / sum(((max_over_time(voiceai_ingestion_chunks_count{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_ingestion_chunks_count{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_ingestion_chunks_count{deployment_environment=~\"$env\"}[$__interval])))",
      "legendFormat": "avg chunks",
      "datasource": {
       "type": "prometheus",
@@ -702,7 +1116,8 @@
       "drawStyle": "line",
       "lineWidth": 1,
       "fillOpacity": 8,
-      "showPoints": "never",
+      "showPoints": "auto",
+      "pointSize": 6,
       "spanNulls": false,
       "stacking": {
        "mode": "none",
@@ -726,11 +1141,11 @@
    },
    "gridPos": {
     "x": 0,
-    "y": 21,
+    "y": 25,
     "w": 8,
     "h": 8
    },
-   "id": 12
+   "id": 18
   },
   {
    "type": "timeseries",
@@ -740,11 +1155,12 @@
     "type": "prometheus",
     "uid": "${DS_PROMETHEUS}"
    },
+   "interval": "1m",
    "targets": [
     {
      "refId": "A",
-     "expr": "histogram_quantile(0.95, sum by (le, service_name) (rate(http_client_request_duration_seconds_bucket{server_address=~\".*openai.com\"}[$__rate_interval])))",
-     "legendFormat": "{{service_name}}",
+     "expr": "histogram_quantile(0.95, sum by (le, job) (((max_over_time(http_client_request_duration_seconds_bucket{server_address=~\".*openai.com\", deployment_environment=~\"$env\"}[$__interval]) - (http_client_request_duration_seconds_bucket{server_address=~\".*openai.com\", deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(http_client_request_duration_seconds_bucket{server_address=~\".*openai.com\", deployment_environment=~\"$env\"}[$__interval]))))",
+     "legendFormat": "{{job}}",
      "datasource": {
       "type": "prometheus",
       "uid": "${DS_PROMETHEUS}"
@@ -758,7 +1174,8 @@
       "drawStyle": "line",
       "lineWidth": 1,
       "fillOpacity": 8,
-      "showPoints": "never",
+      "showPoints": "auto",
+      "pointSize": 6,
       "spanNulls": false,
       "stacking": {
        "mode": "none",
@@ -782,11 +1199,11 @@
    },
    "gridPos": {
     "x": 8,
-    "y": 21,
+    "y": 25,
     "w": 8,
     "h": 8
    },
-   "id": 13
+   "id": 19
   },
   {
    "type": "timeseries",
@@ -796,11 +1213,12 @@
     "type": "prometheus",
     "uid": "${DS_PROMETHEUS}"
    },
+   "interval": "1m",
    "targets": [
     {
      "refId": "A",
-     "expr": "sum by (service_name, http_response_status_code) (increase(http_client_request_duration_seconds_count{server_address=~\".*openai.com\",http_response_status_code!~\"2..\"}[$__interval]))",
-     "legendFormat": "{{service_name}} {{http_response_status_code}}",
+     "expr": "sum by (job, http_response_status_code) (((max_over_time(http_client_request_duration_seconds_count{server_address=~\".*openai.com\", http_response_status_code!~\"2..\", deployment_environment=~\"$env\"}[$__interval]) - (http_client_request_duration_seconds_count{server_address=~\".*openai.com\", http_response_status_code!~\"2..\", deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(http_client_request_duration_seconds_count{server_address=~\".*openai.com\", http_response_status_code!~\"2..\", deployment_environment=~\"$env\"}[$__interval])))",
+     "legendFormat": "{{job}} {{http_response_status_code}}",
      "datasource": {
       "type": "prometheus",
       "uid": "${DS_PROMETHEUS}"
@@ -814,7 +1232,8 @@
       "drawStyle": "bars",
       "lineWidth": 1,
       "fillOpacity": 25,
-      "showPoints": "never",
+      "showPoints": "auto",
+      "pointSize": 6,
       "spanNulls": false,
       "stacking": {
        "mode": "normal",
@@ -838,11 +1257,336 @@
    },
    "gridPos": {
     "x": 16,
-    "y": 21,
+    "y": 25,
     "w": 8,
     "h": 8
    },
-   "id": 14
+   "id": 20
+  },
+  {
+   "type": "row",
+   "title": "Knowledge search and OpenAI",
+   "collapsed": false,
+   "id": 21,
+   "gridPos": {
+    "x": 0,
+    "y": 33,
+    "w": 24,
+    "h": 1
+   },
+   "panels": []
+  },
+  {
+   "type": "timeseries",
+   "title": "Knowledge searches, by caller and outcome",
+   "description": "voice = the agent looks something up while the caller waits. empty = no passage found, error = the embedding call or the database failed (the agent then says the knowledge base is unreachable).",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_PROMETHEUS}"
+   },
+   "interval": "1m",
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (caller, outcome) (((max_over_time(voiceai_rag_searches_total{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_rag_searches_total{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_rag_searches_total{deployment_environment=~\"$env\"}[$__interval])))",
+     "legendFormat": "{{caller}} {{outcome}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "bars",
+      "lineWidth": 1,
+      "fillOpacity": 25,
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "stacking": {
+       "mode": "normal",
+       "group": "A"
+      }
+     },
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 34,
+    "w": 8,
+    "h": 8
+   },
+   "id": 22
+  },
+  {
+   "type": "timeseries",
+   "title": "Knowledge search duration",
+   "description": "Query \u2192 result. voice should stay below a second; the spans rag.embed_query, rag.vector_search and rag.keyword_search in the trace show which part is slow.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_PROMETHEUS}"
+   },
+   "interval": "1m",
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "histogram_quantile(0.5, sum by (le, caller) (((max_over_time(voiceai_rag_search_duration_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_rag_search_duration_seconds_bucket{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_rag_search_duration_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]))))",
+     "legendFormat": "p50 {{caller}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "histogram_quantile(0.95, sum by (le, caller) (((max_over_time(voiceai_rag_search_duration_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_rag_search_duration_seconds_bucket{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_rag_search_duration_seconds_bucket{deployment_environment=~\"$env\"}[$__interval]))))",
+     "legendFormat": "p95 {{caller}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 8,
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "stacking": {
+       "mode": "none",
+       "group": "A"
+      }
+     },
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "gridPos": {
+    "x": 8,
+    "y": 34,
+    "w": 8,
+    "h": 8
+   },
+   "id": 23
+  },
+  {
+   "type": "timeseries",
+   "title": "LLM fallbacks hidden from the user",
+   "description": "rerank failed = results keep the fused order; answer failed = 'I could not find this'. Users cannot tell these from normal results, so this panel is the only sign.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_PROMETHEUS}"
+   },
+   "interval": "1m",
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (operation) (((max_over_time(voiceai_rag_llm_failures_total{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_rag_llm_failures_total{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_rag_llm_failures_total{deployment_environment=~\"$env\"}[$__interval])))",
+     "legendFormat": "{{operation}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "bars",
+      "lineWidth": 1,
+      "fillOpacity": 25,
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "stacking": {
+       "mode": "normal",
+       "group": "A"
+      }
+     },
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "gridPos": {
+    "x": 16,
+    "y": 34,
+    "w": 8,
+    "h": 8
+   },
+   "id": 24
+  },
+  {
+   "type": "timeseries",
+   "title": "OpenAI tokens outside the voice agent",
+   "description": "embed_documents (ingestion), embed_query (search), rerank and answer; input and output.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_PROMETHEUS}"
+   },
+   "interval": "1m",
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (operation, kind) (((max_over_time(voiceai_openai_tokens_total{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_openai_tokens_total{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_openai_tokens_total{deployment_environment=~\"$env\"}[$__interval])))",
+     "legendFormat": "{{operation}} {{kind}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "bars",
+      "lineWidth": 1,
+      "fillOpacity": 25,
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "stacking": {
+       "mode": "normal",
+       "group": "A"
+      }
+     },
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 42,
+    "w": 12,
+    "h": 8
+   },
+   "id": 25
+  },
+  {
+   "type": "timeseries",
+   "title": "OpenAI errors outside the voice agent",
+   "description": "By operation and error class: RateLimitError (quota), AuthenticationError (key), APITimeoutError / APIConnectionError (network or outage).",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_PROMETHEUS}"
+   },
+   "interval": "1m",
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (operation, kind) (((max_over_time(voiceai_openai_errors_total{deployment_environment=~\"$env\"}[$__interval]) - (voiceai_openai_errors_total{deployment_environment=~\"$env\"} offset $__interval)) or max_over_time(voiceai_openai_errors_total{deployment_environment=~\"$env\"}[$__interval])))",
+     "legendFormat": "{{operation}} {{kind}}",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_PROMETHEUS}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "bars",
+      "lineWidth": 1,
+      "fillOpacity": 25,
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "stacking": {
+       "mode": "normal",
+       "group": "A"
+      }
+     },
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "gridPos": {
+    "x": 12,
+    "y": 42,
+    "w": 12,
+    "h": 8
+   },
+   "id": 26
+  },
+  {
+   "type": "row",
+   "title": "Logs and traces",
+   "collapsed": false,
+   "id": 27,
+   "gridPos": {
+    "x": 0,
+    "y": 50,
+    "w": 24,
+    "h": 1
+   },
+   "panels": []
   },
   {
    "type": "logs",
@@ -855,7 +1599,7 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "{service_name=~\"voiceai-(dispatcher|ingestion)\"} | severity_text=~\"WARN|ERROR|FATAL\"",
+     "expr": "{service_name=~\"voiceai-(dispatcher|ingestion)\", deployment_environment=~\"$env\"} | severity_text=~\"WARN|ERROR|FATAL\"",
      "queryType": "range",
      "datasource": {
       "type": "loki",
@@ -874,11 +1618,11 @@
    },
    "gridPos": {
     "x": 0,
-    "y": 29,
+    "y": 51,
     "w": 12,
     "h": 10
    },
-   "id": 15
+   "id": 28
   },
   {
    "type": "table",
@@ -892,7 +1636,7 @@
     {
      "refId": "A",
      "queryType": "traceql",
-     "query": "{ name = \"document.upload\" }",
+     "query": "{ resource.deployment.environment =~ \"$env\" && name = \"document.upload\" }",
      "limit": 20,
      "tableType": "traces",
      "datasource": {
@@ -911,11 +1655,11 @@
    },
    "gridPos": {
     "x": 12,
-    "y": 29,
+    "y": 51,
     "w": 12,
     "h": 10
    },
-   "id": 16
+   "id": 29
   }
  ]
 }
