@@ -17,6 +17,10 @@ from app.telemetry import metrics as tm
 
 logger = logging.getLogger(__name__)
 
+# Idle connections are dropped after this time, long before the API closes them (uvicorn --timeout-keep-alive 75 in
+# the Dockerfile and devstack). With equal values a request can be sent in the instant the server hangs up and fail
+# with a ReadError, and a booking or handoff request is never repeated.
+KEEPALIVE_EXPIRY_S = 5.0
 RETRY_STATUSES = {502, 503, 504}
 RETRY_DELAYS_S = (0.3, 0.8, 2.0)
 
@@ -38,6 +42,9 @@ class InternalApi:
             base_url=base_url.rstrip("/"),
             headers={"X-Internal-Token": token},
             timeout=httpx.Timeout(10.0, connect=5.0),
+            limits=httpx.Limits(
+                max_connections=100, max_keepalive_connections=20, keepalive_expiry=KEEPALIVE_EXPIRY_S
+            ),
             transport=transport,
         )
 

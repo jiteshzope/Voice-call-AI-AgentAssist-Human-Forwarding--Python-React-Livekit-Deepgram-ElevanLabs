@@ -126,7 +126,10 @@ async def _retrieve_concurrently(
     """Run the two retrievers at the same time. The keyword search needs no embedding, so it runs on the caller's
     session while the embedding API call and the vector search run on a second session from the same engine (one
     AsyncSession cannot execute two statements at once). The overall latency is max(embed + vector, keyword)
-    instead of their sum, which matters most for the voice agent."""
+    instead of their sum, which matters most for the voice agent.
+
+    If one of them fails, the other is awaited before the error is raised: the keyword query is using the caller's
+    session, and a session closed under a running query loses its connection and hides the original error."""
 
     async def semantic() -> list[uuid.UUID]:
         with tracer.start_as_current_span("rag.embed_query", attributes={"embedding.model": model}):
@@ -148,7 +151,11 @@ async def _retrieve_concurrently(
 
     if session.bind is None:
         return await semantic(), await keyword()
-    return await asyncio.gather(semantic(), keyword())
+    results = await asyncio.gather(semantic(), keyword(), return_exceptions=True)
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
+    return tuple(results)
 
 
 async def _load(session: AsyncSession, ids: list[uuid.UUID]) -> dict[uuid.UUID, _Candidate]:

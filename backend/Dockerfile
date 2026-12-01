@@ -45,4 +45,6 @@ ENV PATH="/app/.venv/bin:$PATH" \
 EXPOSE 8000
 # "::" listens on IPv6 and IPv4, so the API is reachable over Railway's private network in both dual-stack and
 # older IPv6-only environments.
-CMD ["sh", "-c", "exec uvicorn app.main:app --host :: --port ${PORT} --workers ${WEB_CONCURRENCY:-2} --proxy-headers --forwarded-allow-ips='*'"]
+# --timeout-keep-alive: longer than any client keeps an idle connection (the voice worker 5 s, proxies about 60 s), so
+# the server never closes one in the instant a request is sent on it. tests/integration/test_keepalive.py checks it.
+CMD ["sh", "-c", "exec uvicorn app.main:app --host :: --port ${PORT} --workers ${WEB_CONCURRENCY:-2} --timeout-keep-alive 75 --proxy-headers --forwarded-allow-ips='*'"]

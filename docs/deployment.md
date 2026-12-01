@@ -144,8 +144,10 @@ outage of up to an hour (`RETRY_MAX_ELAPSED`) or an Alloy restart loses nothing 
    `infra/grafana/dashboards/cloud/` and pick the stack's Prometheus, Loki and Tempo data sources when asked
    (`grafanacloud-<stack>-prom`, `-logs`, `-traces`). Re-import them (overwrite) after they change in the repository.
    The *Environment* selector at the top separates production from other data sent to the same stack. The dependency
-   panels need Tempo's span metrics: stack →
-   *Tempo → Configuration → Metrics generator → enable span metrics (and service graphs)*.
+   panels need span metrics, which Grafana Cloud
+   generates from traces only when told to (admin): *Observability → Configuration → Traces metrics generation →
+   General → Activate*. Keep the base filter rule (it includes `CLIENT`, which the Postgres/Redis panel needs) and the
+   histogram setting (the panel reads native and classic ones). No alert depends on them.
 6. **Check.** Grafana → Explore → Tempo → `{ resource.service.namespace = "voiceai" }` lists traces; Loki →
    `{service_namespace="voiceai"}`; Prometheus → `voiceai_calls_started_total`. Start a simulated call and upload a
    document: the two dashboards fill within a minute.

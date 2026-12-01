@@ -12,6 +12,8 @@ from pathlib import Path
 import httpx
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
+# The production server options that matter for behaviour over a connection (see the Dockerfile).
+SERVER_ARGS = [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--timeout-keep-alive", "75"]
 
 
 @contextmanager
@@ -19,7 +21,7 @@ def uvicorn_processes(*ports: int, extra_env: dict[str, str] | None = None):
     env = {**os.environ, "PYTHONUNBUFFERED": "1", **(extra_env or {})}
     procs = [
         subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port)],
+            [*SERVER_ARGS, "--port", str(port)],
             cwd=BACKEND_DIR,
             env=env,
             stdout=subprocess.DEVNULL,
